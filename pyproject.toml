@@ -63,6 +63,10 @@ dev = [
   "ipython",
   "matplotlib",
   "numpydoc",
+  # 1.46.0 made get_logger()'s optional arguments keyword-only, but fastapi 0.165.1's
+  # native telemetry still passes them positionally, so the tiled test server never
+  # becomes ready. Drop this once fastapi is fixed.
+  "opentelemetry-api<1.46",
   "pims",
   "pre-commit",
   "pytest",
