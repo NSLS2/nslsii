@@ -75,6 +75,12 @@ class _Eurotherm3kLoopLogic(MovableLogic[float]):
                 raise
             await wait_for_value(self.readback, in_band, timeout=timeout())
 
+    async def ensure_stopped(self) -> None:
+        # Required from ophyd-async 0.22 (run on pause and at the end of every run).
+        # A temperature loop has no motion to halt; changing the setpoint here would
+        # drop the furnace temperature whenever a run ends, so leave it holding.
+        pass
+
 
 class Eurotherm3kLoop(EpicsDevice, StandardReadable, StandardMovable[float]):
     """One PID control loop of a Eurotherm 3000-series controller.
@@ -108,8 +114,13 @@ class Eurotherm3kLoop(EpicsDevice, StandardReadable, StandardMovable[float]):
     loop_break_time: A[SignalRW[float], PvSuffix.rbv("LBT", ":RBV"), Format.CONFIG_SIGNAL]
 
     @cached_property
-    def movable_logic(self) -> MovableLogic[float]:
+    def logic(self) -> MovableLogic[float]:
         return _Eurotherm3kLoopLogic(setpoint=self.setpoint, readback=self.readback, loop=self)
+
+    @property
+    def movable_logic(self) -> MovableLogic[float]:
+        # ophyd-async < 0.22 names the abstract property movable_logic.
+        return self.logic
 
 
 class Eurotherm3k(StandardReadable, EpicsDevice):
