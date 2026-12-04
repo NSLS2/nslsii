@@ -65,6 +65,22 @@ async def test_set_commands_setpoint_and_settles():
 
 
 @pytest.mark.asyncio
+async def test_stop_holds_setpoint_at_current_readback():
+    """Stopping mid-move (pause, suspend, abort, end of plan) holds at the current
+    temperature instead of carrying on to the target."""
+    loop = Eurotherm3kLoop(f"{PREFIX}LOOP1:", name="et-loop1")
+    await loop.connect(mock=LazyMock())
+    set_mock_value(loop.readback, 20.0)
+    move = loop.set(300.0)
+    await asyncio.sleep(0.1)
+    set_mock_value(loop.readback, 85.0)
+    await loop.stop()
+    assert get_mock_put(loop.setpoint).call_args_list[-1].args == (85.0,)
+    with pytest.raises(Exception):  # RuntimeError on ophyd-async 0.21, StoppedError on 0.22
+        await move
+
+
+@pytest.mark.asyncio
 async def test_set_holds_in_band_for_settle_time():
     """With settle_time > 0, set() waits the hold time even if the readback is
     already in band and stops updating -- and must not block until move_timeout."""

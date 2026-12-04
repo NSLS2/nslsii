@@ -76,10 +76,17 @@ class _Eurotherm3kLoopLogic(MovableLogic[float]):
             await wait_for_value(self.readback, in_band, timeout=timeout())
 
     async def ensure_stopped(self) -> None:
-        # Required from ophyd-async 0.22 (run on pause and at the end of every run).
-        # A temperature loop has no motion to halt; changing the setpoint here would
-        # drop the furnace temperature whenever a run ends, so leave it holding.
-        pass
+        # Hold at the current temperature: the setpoint becomes the readback. bluesky
+        # stops every device a plan set() on pause, suspend, abort and at the end of
+        # every plan, so this also runs after a completed move, where the readback is
+        # within `tolerance` of the target.
+        await self.setpoint.set(await self.readback.get_value())
+
+
+if not hasattr(MovableLogic, "ensure_stopped"):
+    # ophyd-async < 0.22 calls MovableLogic.stop() instead. Assigned after the class
+    # is built so 0.22 does not warn that stop() is deprecated.
+    _Eurotherm3kLoopLogic.stop = _Eurotherm3kLoopLogic.ensure_stopped
 
 
 class Eurotherm3kLoop(EpicsDevice, StandardReadable, StandardMovable[float]):
