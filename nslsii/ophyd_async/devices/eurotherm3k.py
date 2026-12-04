@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Annotated as A
@@ -41,6 +42,17 @@ class _Eurotherm3kLoopLogic(MovableLogic[float]):
         return self.loop.move_timeout
 
     async def move(self, new_position: float, timeout: TimeoutCalculator) -> None:
+        # Kept until the move finishes or fails on its own, so a stop (which cancels
+        # the move) can hand the target to resume() even if the put had not gone out.
+        self.loop._moving_to = new_position
+        try:
+            await self._move(new_position, timeout)
+        except Exception:  # not CancelledError, which is how stop() ends the move
+            self.loop._moving_to = None
+            raise
+        self.loop._moving_to = None
+
+    async def _move(self, new_position: float, timeout: TimeoutCalculator) -> None:
         def in_band(value: float) -> bool:
             return abs(value - new_position) <= self.loop.tolerance
 
@@ -79,8 +91,20 @@ class _Eurotherm3kLoopLogic(MovableLogic[float]):
         # Hold at the current temperature: the setpoint becomes the readback. bluesky
         # stops every device a plan set() on pause, suspend, abort and at the end of
         # every plan, so this also runs after a completed move, where the readback is
-        # within `tolerance` of the target.
-        await self.setpoint.set(await self.readback.get_value())
+        # within `tolerance` of the target. What it replaced (the target of a move it
+        # interrupted, else the old setpoint) is kept for resume().
+        moving_to, self.loop._moving_to = self.loop._moving_to, None
+        replaced = moving_to if moving_to is not None else await self.setpoint.get_value()
+        held = await self.readback.get_value()
+        await self.setpoint.set(held)
+        self.loop._last_hold = _Hold(asyncio.current_task(), replaced, held)
+
+
+@dataclass
+class _Hold:
+    task: asyncio.Task | None  # the RunEngine run task the stop happened in
+    replaced: float  # the setpoint before the hold
+    held: float  # the setpoint written by the hold
 
 
 if not hasattr(MovableLogic, "ensure_stopped"):
@@ -128,6 +152,25 @@ class Eurotherm3kLoop(EpicsDevice, StandardReadable, StandardMovable[float]):
     def movable_logic(self) -> MovableLogic[float]:
         # ophyd-async < 0.22 names the abstract property movable_logic.
         return self.logic
+
+    _moving_to: float | None = None
+    _last_hold: "_Hold | None" = None
+    _resume_hold: "_Hold | None" = None
+
+    def pause(self) -> None:
+        # bluesky stops every device a plan set() BEFORE calling pause(), so the
+        # setpoint to restore is the one ensure_stopped() just replaced. Only take a
+        # hold from this same RunEngine run task: one left by an earlier plan's
+        # end-of-plan stop must not be re-applied when an unrelated plan resumes.
+        hold, self._last_hold = self._last_hold, None
+        current = asyncio.current_task()
+        self._resume_hold = hold if hold is not None and hold.task is current else None
+
+    async def resume(self) -> None:
+        hold, self._resume_hold = self._resume_hold, None
+        # Re-apply the pre-pause setpoint, unless someone changed it while paused.
+        if hold is not None and await self.setpoint.get_value() == hold.held:
+            await self.setpoint.set(hold.replaced)
 
 
 class Eurotherm3k(StandardReadable, EpicsDevice):

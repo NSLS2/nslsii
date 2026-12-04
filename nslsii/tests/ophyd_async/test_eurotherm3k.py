@@ -1,7 +1,10 @@
 import asyncio
 import time
 
+import bluesky.plan_stubs as bps
 import pytest
+from bluesky.run_engine import call_in_bluesky_event_loop
+from bluesky.utils import RunEngineInterrupted
 from ophyd_async.core import (
     LazyMock,
     callback_on_mock_put,
@@ -77,6 +80,57 @@ async def test_stop_holds_setpoint_at_current_readback():
     await loop.stop()
     assert get_mock_put(loop.setpoint).call_args_list[-1].args == (85.0,)
     with pytest.raises(Exception):  # RuntimeError on ophyd-async 0.21, StoppedError on 0.22
+        await move
+
+
+async def _held_mid_move(loop: Eurotherm3kLoop):
+    """Start a move to 300 from 20, then let the readback reach 85 part-way."""
+    await loop.connect(mock=LazyMock())
+    set_mock_value(loop.readback, 20.0)
+    move = asyncio.ensure_future(loop.set(300.0))
+    await asyncio.sleep(0.1)
+    set_mock_value(loop.readback, 85.0)
+    return move
+
+
+@pytest.mark.asyncio
+async def test_resume_reapplies_setpoint_replaced_by_pause():
+    """As the RunEngine pauses: stop() then pause() in its run task; resume() later."""
+    loop = Eurotherm3kLoop(f"{PREFIX}LOOP1:", name="et-loop1")
+    move = await _held_mid_move(loop)
+    await loop.stop()
+    loop.pause()
+    assert await loop.setpoint.get_value() == 85.0
+    await asyncio.ensure_future(loop.resume())  # RE.resume() runs it as its own task
+    assert await loop.setpoint.get_value() == 300.0
+    with pytest.raises(Exception):
+        await move
+
+
+@pytest.mark.asyncio
+async def test_resume_ignores_hold_left_by_an_earlier_plan():
+    """A hold from an earlier plan's end-of-plan stop (another run task) must not be
+    re-applied when a later plan that never set the loop is paused and resumed."""
+    loop = Eurotherm3kLoop(f"{PREFIX}LOOP1:", name="et-loop1")
+    move = await _held_mid_move(loop)
+    await asyncio.ensure_future(loop.stop())  # the earlier plan's run task
+    loop.pause()  # the later plan's run task: no stop() for this loop
+    await loop.resume()
+    assert await loop.setpoint.get_value() == 85.0
+    with pytest.raises(Exception):
+        await move
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_setpoint_changed_while_paused():
+    loop = Eurotherm3kLoop(f"{PREFIX}LOOP1:", name="et-loop1")
+    move = await _held_mid_move(loop)
+    await loop.stop()
+    loop.pause()
+    await loop.setpoint.set(25.0)  # operator cools it down while paused
+    await loop.resume()
+    assert await loop.setpoint.get_value() == 25.0
+    with pytest.raises(Exception):
         await move
 
 
@@ -191,3 +245,23 @@ async def test_legacy_pv_surface_equivalence():
     for _legacy, (loop, attr, suffix) in _LEGACY_PV_MAP.items():
         signal = getattr(getattr(dev, loop), attr)
         assert signal.source == f"mock+ca://{PREFIX}{suffix}"
+
+
+def test_runengine_pause_holds_and_resume_reapplies(RE):
+    """Through a real RunEngine: pausing mid-heat holds at the readback, resuming
+    restores the target, and the end of the plan holds again."""
+    loop = Eurotherm3kLoop(f"{PREFIX}LOOP1:", name="et_loop1")
+    call_in_bluesky_event_loop(loop.connect(mock=LazyMock()))
+    set_mock_value(loop.readback, 85.0)  # never reaches 300: still heating
+
+    def plan():
+        yield from bps.abs_set(loop, 300.0, group="heat")
+        yield from bps.sleep(0.2)
+        yield from bps.checkpoint()
+        yield from bps.pause()
+
+    with pytest.raises(RunEngineInterrupted):
+        RE(plan())
+    RE.resume()
+    puts = [c.args[0] for c in get_mock_put(loop.setpoint).call_args_list]
+    assert puts == [300.0, 85.0, 300.0, 85.0]  # move, pause hold, resume, end of plan
