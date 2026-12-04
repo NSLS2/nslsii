@@ -46,7 +46,7 @@ dependencies = [
   "redis",
   "redis-json-dict",
   "requests",
-  "tiled",
+  "tiled>=0.2.14",
 ]
 dynamic = ["version"]
 

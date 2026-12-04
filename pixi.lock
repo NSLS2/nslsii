@@ -8962,7 +8962,7 @@ packages:
   - redis
   - redis-json-dict
   - requests
-  - tiled
+  - tiled>=0.2.14
   requires_python: '>=3.11,<3.14'
 - pypi: https://files.pythonhosted.org/packages/01/c4/4fa4c8b3097a11f3c5f09a35b72ed6855fb1d332469504962ab7bafcc702/charset_normalizer-3.4.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
   name: charset-normalizer

@@ -123,7 +123,7 @@ def sync_experiment(
     activate_session = "pass-" + activate_proposal
     proposal = proposals[activate_proposal]
 
-    md["data_sessions_authorized"] = list(data_sessions)
+    md["data_sessions_authorized"] = sorted(list(data_sessions))
     users = proposal.pop("users", None) or []
     pi_name = ""
     for user in users:
@@ -367,6 +367,12 @@ def create_tiled_context(
     attached, and further authentication is skipped.
 
     """
+    if api_key is None and "TILED_API_KEY" in os.environ:
+        raise RuntimeError(
+            "The TILED_API_KEY environment variable is set in this session. "
+            "Unset it, or run sync-experiment from a shell terminal instead."
+        )
+
     profiles = load_profiles()
     if endstation and endstation in profiles:
         _, profile = profiles[endstation]
@@ -416,6 +422,10 @@ def create_tiled_context(
         if identity["provider"] == provider:
             username = identity["id"]
             break
+    else:
+        raise RuntimeError(
+            f"No identity found from provider '{provider}'."
+        )
 
     return context, username
 
@@ -613,6 +623,10 @@ def retrieve_proposals(facility, beamline, proposal_ids):
 
 def main():
     # Used by the `sync-experiment` command
+
+    # Never authenticate to Tiled with the caller's own API key.
+    if "TILED_API_KEY" in os.environ:
+        del os.environ["TILED_API_KEY"]
 
     parser = argparse.ArgumentParser(
         description="Activate an experiment (proposal) - requires authentication"
