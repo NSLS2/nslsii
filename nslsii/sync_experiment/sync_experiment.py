@@ -5,6 +5,7 @@ import os
 import re
 import socket
 import sys
+import traceback
 
 from datetime import datetime
 from pathlib import Path
@@ -214,12 +215,14 @@ def unsync_experiment(
     ]
     md["data_sessions_authorized"] = list()
     data_session = md.get("data_session") or "<no active data session>"
-    md["data_session"] = ""
+    # data_session and cycle are removed rather than blanked,
+    # so that path providers refuse to acquire.
+    md.pop("data_session", None)
     username = md.get("username") or "<no current username>"
     md["username"] = ""
     md["start_datetime"] = ""
     md["tiled_access_tags"] = list()
-    md["cycle"] = ""
+    md.pop("cycle", None)
     md["proposal"] = {
         "proposal_id": "",
         "title": "",
@@ -417,9 +420,12 @@ def create_tiled_context(api_key=None):
             raise RuntimeError(
                 f"No identity found from provider '{provider}'."
             )
-    except BaseException:
+    except BaseException as exc:
         # The caller never receives the context, so clean it up here.
         close_tiled_context(context)
+        # Don't leave tokens reachable from the traceback, e.g. in IPython.
+        tokens = None
+        traceback.clear_frames(exc.__traceback__)
         raise
 
     return context, username
@@ -430,17 +436,19 @@ def close_tiled_context(tiled_context):
     Log out of the Tiled context, if logged in, and close it.
 
     A failed logout is reported rather than raised, so that it does not
-    replace an exception that is already being handled.
+    replace an exception that is already being handled. The tokens are
+    dropped from memory either way.
     """
     tiled_context.api_key = None
     try:
         tiled_context.logout()
     except Exception as exc:
         print(
-            f"WARNING: Failed to log out of Tiled; the session may remain active: {exc!r}",
+            f"WARNING: Failed to log out of Tiled: {exc!r}",
             file=sys.stderr,
         )
     finally:
+        tiled_context.http_client.auth = None
         tiled_context.close()
 
 
