@@ -5,6 +5,7 @@ import os
 import re
 
 from datetime import datetime
+from pathlib import Path
 from redis_json_dict import RedisJSONDict
 from tiled.client.context import Context, device_code_grant, identity_provider_input
 
@@ -18,6 +19,8 @@ from nslsii.utils import (
 
 facility_api_client = httpx.Client(base_url="https://api.nsls2.bnl.gov")
 TILED_URI = "https://tiled.nsls2.bnl.gov"
+# Kept apart from Tiled's default cache dir to avoid overlap
+TILED_CACHE_DIR = Path.home() / ".cache" / "sync-experiment" / "tiled"
 
 
 def sync_experiment(
@@ -371,7 +374,16 @@ def create_tiled_context(api_key=None):
             "Unset it, or run sync-experiment from a shell terminal instead."
         )
 
-    context, _ = Context.from_any_uri(TILED_URI, api_key=api_key)
+    # Tiled reads TILED_CACHE_DIR when the Context is created.
+    previous_cache_dir = os.environ.get("TILED_CACHE_DIR")
+    os.environ["TILED_CACHE_DIR"] = str(TILED_CACHE_DIR)
+    try:
+        context, _ = Context.from_any_uri(TILED_URI, api_key=api_key)
+    finally:
+        if previous_cache_dir is None:
+            del os.environ["TILED_CACHE_DIR"]
+        else:
+            os.environ["TILED_CACHE_DIR"] = previous_cache_dir
 
     if api_key:
         # the provider is not specified so no username is returned
@@ -447,17 +459,12 @@ def revoke_active_api_key(redis_client, beamline, endstation):
     if not api_key:
         return
 
-    try:
-        tiled_context, _ = create_tiled_context(api_key=api_key)
-    except httpx.HTTPStatusError as exc:
-        # The stored key cannot authenticate, so it is safe to discard.
-        if exc.response.status_code == httpx.codes.UNAUTHORIZED:
-            set_api_key(redis_client, beamline, endstation, "")
-            return
-        raise
+    tiled_context, _ = create_tiled_context(api_key=api_key)
 
     try:
-        # Check validity separately because Tiled also uses 401 for missing scopes.
+        # Creating the context does not send the key, so an invalid or expired
+        # key is first rejected here. Validity is checked separately because
+        # Tiled also uses 401 for missing scopes.
         try:
             tiled_context.which_api_key()
         except httpx.HTTPStatusError as exc:
