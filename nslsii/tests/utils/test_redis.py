@@ -225,6 +225,30 @@ def test_retrieve_proposals_null_lists_raise_value_error(proposal, match):
             _sync_mod.retrieve_proposals("nsls2", "smi", ["123456"])
 
 
+@pytest.mark.parametrize(
+    "commissioning, proposal_cycles, expected_cycle",
+    [
+        ([], ["2026-3"], "2026-3"),
+        (["123456"], [], "commissioning"),
+    ],
+)
+def test_retrieve_proposals_returns_cycles(commissioning, proposal_cycles, expected_cycle):
+    proposal = {"proposal_id": "123456", "instruments": ["SMI"], "cycles": proposal_cycles}
+    response = MagicMock()
+    response.json.return_value = {"proposal": proposal}
+
+    with (
+        patch.object(_sync_mod, "get_current_cycle", return_value="2026-3"),
+        patch.object(_sync_mod, "get_commissioning_proposals", return_value=commissioning),
+        patch.object(_sync_mod, "facility_api_client") as mock_api,
+    ):
+        mock_api.get.return_value = response
+        proposals, cycles = _sync_mod.retrieve_proposals("nsls2", "smi", ["123456"])
+
+    assert proposals == {"123456": proposal}
+    assert cycles == {"123456": expected_cycle}
+
+
 def test_revoke_active_api_key_clears_unusable_key():
     redis_client = MagicMock()
     tiled_context = MagicMock()

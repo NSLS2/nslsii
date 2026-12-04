@@ -612,7 +612,7 @@ def retrieve_proposals(facility, beamline, proposal_ids):
         proposal = proposal_response.json()["proposal"]
         # nsls2api allows these lists to be null; treat null as empty.
         instruments = proposal.get("instruments") or []
-        cycles = proposal.get("cycles") or []
+        proposal_cycles = proposal.get("cycles") or []
         if beamline.upper() not in instruments:
             raise ValueError(
                 f"Proposal {proposal_id} is not at this beamline ({beamline.upper()}). "
@@ -624,7 +624,7 @@ def retrieve_proposals(facility, beamline, proposal_ids):
                 "Cannot authorize multiple experiments alongside a commissioning proposal. "
                 f"Proposal {proposal_id} is a commissioning proposal."
             )
-        if not is_commissioning_proposal and current_cycle not in cycles:
+        if not is_commissioning_proposal and current_cycle not in proposal_cycles:
             raise ValueError(
                 f"Proposal {proposal_id} is not allocated for the current {facility.upper()} cycle ({current_cycle})."
             )
