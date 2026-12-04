@@ -3,6 +3,7 @@ import importlib.metadata
 import httpx
 import os
 import re
+import sys
 
 from datetime import datetime
 from pathlib import Path
@@ -108,11 +109,7 @@ def sync_experiment(
         api_key = api_key_info["secret"]
         set_api_key(apikey_redis_client, normalized_beamline, endstation, api_key)
     finally:
-        tiled_context.api_key = None
-        try:
-            tiled_context.logout()
-        finally:
-            tiled_context.close()
+        close_tiled_context(tiled_context)
 
     md_redis_client = open_redis_client()
 
@@ -389,45 +386,69 @@ def create_tiled_context(api_key=None):
         # the provider is not specified so no username is returned
         return context, None
 
-    providers = context.server_info.authentication.providers
-    http_client = context.http_client
-    if len(providers) == 1:
-        # There is only one choice, so no need to prompt the user.
-        spec = providers[0]
-    else:
-        spec = identity_provider_input(providers)
-    auth_endpoint = spec.links["auth_endpoint"]
-    provider = spec.provider
-    client_id = spec.links.get("client_id")
-    token_endpoint = spec.links.get("token_endpoint")
-    oauth2_spec = True if client_id and token_endpoint else False
+    try:
+        providers = context.server_info.authentication.providers
+        http_client = context.http_client
+        if len(providers) == 1:
+            # There is only one choice, so no need to prompt the user.
+            spec = providers[0]
+        else:
+            spec = identity_provider_input(providers)
+        auth_endpoint = spec.links["auth_endpoint"]
+        provider = spec.provider
+        client_id = spec.links.get("client_id")
+        token_endpoint = spec.links.get("token_endpoint")
+        oauth2_spec = True if client_id and token_endpoint else False
 
-    # Display link and access code, and try to open web browser.
-    # Block while polling the server awaiting confirmation of authorization.
-    scopes = " ".join(
-        sorted({"openid", "offline_access"} | set(spec.extra_scopes or []))
-    )
-    tokens = device_code_grant(
-        http_client, auth_endpoint, client_id, token_endpoint, scopes,
-    )
-
-    confirmation_message = spec.confirmation_message
-    if confirmation_message:
-        username = "external user" if oauth2_spec else tokens["identity"]["id"]
-        print(confirmation_message.format(id=username))
-
-    context.configure_auth(tokens, remember_me=False)
-
-    for identity in context.whoami()["identities"]:
-        if identity["provider"] == provider:
-            username = identity["id"]
-            break
-    else:
-        raise RuntimeError(
-            f"No identity found from provider '{provider}'."
+        # Display link and access code, and try to open web browser.
+        # Block while polling the server awaiting confirmation of authorization.
+        scopes = " ".join(
+            sorted({"openid", "offline_access"} | set(spec.extra_scopes or []))
+        )
+        tokens = device_code_grant(
+            http_client, auth_endpoint, client_id, token_endpoint, scopes,
         )
 
+        confirmation_message = spec.confirmation_message
+        if confirmation_message:
+            username = "external user" if oauth2_spec else tokens["identity"]["id"]
+            print(confirmation_message.format(id=username))
+
+        context.configure_auth(tokens, remember_me=False)
+
+        for identity in context.whoami()["identities"]:
+            if identity["provider"] == provider:
+                username = identity["id"]
+                break
+        else:
+            raise RuntimeError(
+                f"No identity found from provider '{provider}'."
+            )
+    except BaseException:
+        # The caller never receives the context, so clean it up here.
+        close_tiled_context(context)
+        raise
+
     return context, username
+
+
+def close_tiled_context(tiled_context):
+    """
+    Log out of the Tiled context, if logged in, and close it.
+
+    A failed logout is reported rather than raised, so that it does not
+    replace an exception that is already being handled.
+    """
+    tiled_context.api_key = None
+    try:
+        tiled_context.logout()
+    except Exception as exc:
+        print(
+            f"WARNING: Failed to log out of Tiled; the session may remain active: {exc!r}",
+            file=sys.stderr,
+        )
+    finally:
+        tiled_context.close()
 
 
 def create_api_key(tiled_context, data_sessions, beamline):
@@ -483,11 +504,7 @@ def revoke_active_api_key(redis_client, beamline, endstation):
         # A successful revocation or 404 means the key is unusable.
         set_api_key(redis_client, beamline, endstation, "")
     finally:
-        tiled_context.api_key = None
-        try:
-            tiled_context.logout()
-        finally:
-            tiled_context.close()
+        close_tiled_context(tiled_context)
 
 
 def set_api_key(redis_client, beamline, endstation, api_key):
