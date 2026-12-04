@@ -7,7 +7,6 @@ import re
 from datetime import datetime
 from redis_json_dict import RedisJSONDict
 from tiled.client.context import Context, device_code_grant, identity_provider_input
-from tiled.profiles import load_profiles
 
 from nslsii.utils import (
     get_beamline_env,
@@ -18,6 +17,7 @@ from nslsii.utils import (
 
 
 facility_api_client = httpx.Client(base_url="https://api.nsls2.bnl.gov")
+TILED_URI = "https://tiled.nsls2.bnl.gov"
 
 
 def sync_experiment(
@@ -89,7 +89,7 @@ def sync_experiment(
     )
     print("Please log in to Tiled with your BNL credentials.")
 
-    tiled_context, username = create_tiled_context(normalized_beamline, endstation)
+    tiled_context, username = create_tiled_context()
 
     try:
         data_sessions = {"pass-" + proposal_id for proposal_id in proposal_ids}
@@ -352,13 +352,11 @@ def switch_proposal(
     return md
 
 
-def create_tiled_context(
-    beamline, endstation, api_key=None
-):
+def create_tiled_context(api_key=None):
     """
     Create a new Tiled context and authenticate.
 
-    Loads the beamline Tiled profile, instantiates the new context,
+    Instantiates a new context for the NSLS-II Tiled server,
     selects an AuthN provider, attempts to retrieve tokens via
     device_code_grant, then optionally prints a confirmation message
     and authenticates the context.
@@ -373,17 +371,7 @@ def create_tiled_context(
             "Unset it, or run sync-experiment from a shell terminal instead."
         )
 
-    profiles = load_profiles()
-    if endstation and endstation in profiles:
-        _, profile = profiles[endstation]
-    elif beamline in profiles:
-        _, profile = profiles[beamline]
-    else:
-        raise ValueError(f"Cannot find Tiled profile for beamline {beamline.upper()}")
-
-    context, _ = Context.from_any_uri(
-        profile["uri"], api_key=api_key, verify=profile.get("verify", True)
-    )
+    context, _ = Context.from_any_uri(TILED_URI, api_key=api_key)
 
     if api_key:
         # the provider is not specified so no username is returned
@@ -460,9 +448,7 @@ def revoke_active_api_key(redis_client, beamline, endstation):
         return
 
     try:
-        tiled_context, _ = create_tiled_context(
-            beamline, endstation, api_key=api_key
-        )
+        tiled_context, _ = create_tiled_context(api_key=api_key)
     except httpx.HTTPStatusError as exc:
         # The stored key cannot authenticate, so it is safe to discard.
         if exc.response.status_code == httpx.codes.UNAUTHORIZED:
