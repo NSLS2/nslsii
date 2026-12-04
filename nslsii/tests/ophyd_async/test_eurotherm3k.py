@@ -7,6 +7,7 @@ from ophyd_async.core import (
     callback_on_mock_put,
     get_mock_put,
     init_devices,
+    set_mock_put_proceeds,
     set_mock_value,
 )
 
@@ -122,6 +123,35 @@ async def test_set_times_out_if_never_in_band():
     set_mock_value(loop.readback, 0.0)  # stays far from 300
     with pytest.raises(TimeoutError):
         await loop.set(300.0)
+
+
+@pytest.mark.asyncio
+async def test_set_times_out_if_setpoint_put_never_completes():
+    """A stalled setpoint put is bounded by move_timeout, even with the readback
+    already in band."""
+    loop = Eurotherm3kLoop(f"{PREFIX}LOOP1:", name="et-loop1")
+    await loop.connect(mock=LazyMock())
+    loop.tolerance = 0.5
+    loop.move_timeout = 0.3
+    set_mock_value(loop.readback, 300.0)
+    set_mock_put_proceeds(loop.setpoint, False)
+    move = asyncio.ensure_future(loop.set(300.0))
+    done, _ = await asyncio.wait({move}, timeout=5.0)
+    assert move in done, "set() hung past move_timeout on a stalled setpoint put"
+    assert isinstance(move.exception(), TimeoutError)
+
+
+@pytest.mark.asyncio
+async def test_recipe_select_write_and_readback_are_separate_pvs():
+    """RECSEL and RECSEL:RBV have different enum choices in the IOC, so they
+    cannot be one SignalRW."""
+    async with init_devices(mock=True):
+        dev = Eurotherm3k(PREFIX, name="et")
+    assert dev.recipe_select.source == f"mock+ca://{PREFIX}RECSEL"
+    assert dev.recipe_select_readback.source == f"mock+ca://{PREFIX}RECSEL:RBV"
+    await dev.recipe_select.set("1")
+    get_mock_put(dev.recipe_select).assert_called_once_with("1")
+    assert f"{dev.name}-recipe_select_readback" in await dev.read_configuration()
 
 
 # Legacy PDF eurotherm3k (pdf-profile-collection/startup/16-eurotherm_HAB.py):

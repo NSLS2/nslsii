@@ -6,6 +6,7 @@ from ophyd_async.core import (
     MovableLogic,
     SignalR,
     SignalRW,
+    SignalW,
     StandardMovable,
     StandardReadable,
     StrictEnum,
@@ -46,12 +47,14 @@ class _Eurotherm3kLoopLogic(MovableLogic[float]):
         def out_of_band(value: float) -> bool:
             return not in_band(value)
 
+        remaining = timeout()
         await set_and_wait_for_other_value(
             self.setpoint,
             new_position,
             self.readback,
             in_band,
-            timeout=timeout(),
+            timeout=remaining,
+            set_timeout=remaining,
         )
         if self.loop.settle_time <= 0:
             return
@@ -121,5 +124,9 @@ class Eurotherm3k(StandardReadable, EpicsDevice):
     programmer_run: A[SignalRW[bool], PvSuffix.rbv("PROGRUN", ":RBV")]
     programmer_reset: A[SignalRW[bool], PvSuffix("PROGRESET")]
     programmer_status: A[SignalR[str], PvSuffix("PROGSTAT:RBV")]
-    recipe_select: A[SignalRW[str], PvSuffix.rbv("RECSEL", ":RBV"), Format.CONFIG_SIGNAL]
+    # RECSEL and RECSEL:RBV name choice 0 differently ("NOT SET" vs "Not Set"), and
+    # ophyd-async refuses a read/write pair whose enum choices differ, so they are
+    # separate signals.
+    recipe_select: A[SignalW[str], PvSuffix("RECSEL")]
+    recipe_select_readback: A[SignalR[str], PvSuffix("RECSEL:RBV"), Format.CONFIG_SIGNAL]
     recipe_status: A[SignalR[str], PvSuffix("RECSTAT:RBV")]
