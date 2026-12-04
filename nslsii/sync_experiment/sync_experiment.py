@@ -1,6 +1,7 @@
 import argparse
 import importlib.metadata
 import httpx
+import logging
 import os
 import re
 import socket
@@ -19,6 +20,8 @@ from nslsii.utils import (
     open_redis_client,
 )
 
+
+logger = logging.getLogger(__name__)
 
 facility_api_client = httpx.Client(base_url="https://api.nsls2.bnl.gov")
 TILED_URI = "https://tiled.nsls2.bnl.gov"
@@ -152,6 +155,15 @@ def sync_experiment(
     print(
         f"Activated experiment with data session {md['data_session']} by {md['username']}."
     )
+    logger.info(
+        "Synced experiment at beamline %s, endstation %s: authorized %s, "
+        "activated %s, by %s.",
+        beamline,
+        endstation,
+        ", ".join(md["data_sessions_authorized"]),
+        md["data_session"],
+        md["username"],
+    )
 
     if verbose:
         print(md)
@@ -234,6 +246,15 @@ def unsync_experiment(
         f"Deauthorized experiments with data sessions {', '.join(data_sessions_deauthorized)}\n"
     )
     print(f"Deactivated experiment with data session {data_session} by {username}.")
+    logger.info(
+        "Unsynced experiment at beamline %s, endstation %s: deauthorized %s, "
+        "deactivated %s, by %s.",
+        beamline,
+        endstation,
+        ", ".join(data_sessions_deauthorized),
+        data_session,
+        username,
+    )
 
     if verbose:
         print(md)
@@ -341,6 +362,13 @@ def switch_proposal(
     print(
         f"Switched to experiment with data session {md['data_session']} by {md['username']}."
     )
+    logger.info(
+        "Switched experiment at beamline %s, endstation %s: activated %s, by %s.",
+        beamline,
+        endstation,
+        md["data_session"],
+        md["username"],
+    )
 
     if verbose:
         print(md)
@@ -447,6 +475,7 @@ def close_tiled_context(tiled_context):
             f"WARNING: Failed to log out of Tiled: {exc!r}",
             file=sys.stderr,
         )
+        logger.warning("Failed to log out of Tiled: %r", exc)
     finally:
         tiled_context.http_client.auth = None
         tiled_context.close()
@@ -492,6 +521,7 @@ def revoke_active_api_key(redis_client, beamline, endstation):
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == httpx.codes.UNAUTHORIZED:
                 set_api_key(redis_client, beamline, endstation, "")
+                logger.info("Cleared invalid or expired Tiled API key.")
                 return
             raise
 
@@ -504,6 +534,7 @@ def revoke_active_api_key(redis_client, beamline, endstation):
 
         # A successful revocation or 404 means the key is unusable.
         set_api_key(redis_client, beamline, endstation, "")
+        logger.info("Revoked and cleared the previous Tiled API key.")
     finally:
         close_tiled_context(tiled_context)
 
@@ -642,6 +673,10 @@ def main():
     # Never authenticate to Tiled with the caller's own API key.
     if "TILED_API_KEY" in os.environ:
         del os.environ["TILED_API_KEY"]
+
+    # The prints are the command's output. Without this, warnings would be
+    # repeated on stderr by logging's last-resort handler.
+    logger.addHandler(logging.NullHandler())
 
     parser = argparse.ArgumentParser(
         description="Activate an experiment (proposal) - requires authentication"
