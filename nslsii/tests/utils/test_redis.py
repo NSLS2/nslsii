@@ -141,14 +141,17 @@ def switch_mocks(monkeypatch):
         patch.object(
             _sync_mod,
             "retrieve_proposals",
-            return_value={
-                "123456": {
-                    "proposal_id": "123456",
-                    "title": "t",
-                    "type": "GU",
-                    "users": [],
-                }
-            },
+            return_value=(
+                {
+                    "123456": {
+                        "proposal_id": "123456",
+                        "title": "t",
+                        "type": "GU",
+                        "users": [],
+                    }
+                },
+                {"123456": "2026-1"},
+            ),
         ),
         patch.object(_sync_mod, "get_commissioning_proposals", return_value=[]),
         patch.object(_sync_mod, "get_current_cycle", return_value="2026-1"),
