@@ -107,12 +107,6 @@ class _Hold:
     held: float  # the setpoint written by the hold
 
 
-if not hasattr(MovableLogic, "ensure_stopped"):
-    # ophyd-async < 0.22 calls MovableLogic.stop() instead. Assigned after the class
-    # is built so 0.22 does not warn that stop() is deprecated.
-    _Eurotherm3kLoopLogic.stop = _Eurotherm3kLoopLogic.ensure_stopped
-
-
 class Eurotherm3kLoop(EpicsDevice, StandardReadable, StandardMovable[float]):
     """One PID control loop of a Eurotherm 3000-series controller.
 
@@ -147,11 +141,6 @@ class Eurotherm3kLoop(EpicsDevice, StandardReadable, StandardMovable[float]):
     @cached_property
     def logic(self) -> MovableLogic[float]:
         return _Eurotherm3kLoopLogic(setpoint=self.setpoint, readback=self.readback, loop=self)
-
-    @property
-    def movable_logic(self) -> MovableLogic[float]:
-        # ophyd-async < 0.22 names the abstract property movable_logic.
-        return self.logic
 
     _moving_to: float | None = None
     _last_hold: "_Hold | None" = None

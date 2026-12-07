@@ -7,6 +7,7 @@ from bluesky.run_engine import call_in_bluesky_event_loop
 from bluesky.utils import RunEngineInterrupted
 from ophyd_async.core import (
     LazyMock,
+    StoppedError,
     callback_on_mock_put,
     get_mock_put,
     init_devices,
@@ -79,7 +80,7 @@ async def test_stop_holds_setpoint_at_current_readback():
     set_mock_value(loop.readback, 85.0)
     await loop.stop()
     assert get_mock_put(loop.setpoint).call_args_list[-1].args == (85.0,)
-    with pytest.raises(Exception):  # RuntimeError on ophyd-async 0.21, StoppedError on 0.22
+    with pytest.raises(StoppedError):
         await move
 
 
