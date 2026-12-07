@@ -37,7 +37,7 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http",
   "opentelemetry-sdk",
   "ophyd",
-  "ophyd-async[ca]>=0.21.4",
+  "ophyd-async[ca]>=0.22",
   "packaging",
   "pillow",
   "psutil",
