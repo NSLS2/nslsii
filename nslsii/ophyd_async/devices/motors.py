@@ -1,4 +1,5 @@
-"""ophyd-async devices for common multi-axis motor stages.
+"""ophyd-async devices for common multi-axis motor stages, and motors moved between a
+fixed set of positions.
 
 PV names follow the NSLS-II convention ``{prefix}-Ax:{axis}}}Mtr``, e.g. with
 ``prefix="XF:31ID1-ES{Stg:1"`` (or ``"XF:31ID1-ES{Stg:1-Ax:"``) the X axis motor is
@@ -8,10 +9,17 @@ PV names follow the NSLS-II convention ``{prefix}-Ax:{axis}}}Mtr``, e.g. with
 import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar, get_origin, get_type_hints
+from enum import Enum
+from typing import Annotated, Any, ClassVar, Generic, TypeVar, get_origin, get_type_hints
 
-from bluesky.protocols import Locatable, Location, Stoppable
-from ophyd_async.core import StandardReadable, WatchableAsyncStatus, forward_watcher_updates
+from bluesky.protocols import Callback, Locatable, Location, Stoppable, Subscribable
+from ophyd_async.core import (
+    AsyncMovable,
+    StandardReadable,
+    WatchableAsyncStatus,
+    derived_signal_r,
+    forward_watcher_updates,
+)
 from ophyd_async.core import StandardReadableFormat as Format
 from ophyd_async.epics.motor import Motor
 
@@ -172,7 +180,7 @@ class MotorizedStage(StandardReadable, Locatable[StagePosition], Stoppable):
             readback=tuple(loc["readback"] for loc in locations),
         )
 
-    async def stop(self, success: bool = False):
+    async def stop(self, *, success: bool = False):
         """Stop all axes, so pausing or aborting the RunEngine stops a move.
         
         Parameters
@@ -296,9 +304,161 @@ class KBMirror(StandardReadable, Stoppable):
             self.vertical = vertical_cls(f"{prefix}{{Mir:{vertical_id}", **(vertical_kwargs or {}))
         super().__init__(name=name)
 
-    async def stop(self, success: bool = False):
+    async def stop(self, *, success: bool = False):
         """Stop both mirrors."""
 
         await asyncio.gather(
             self.horizontal.stop(success=success), self.vertical.stop(success=success)
         )
+
+
+PositionT = TypeVar("PositionT", bound=Enum)
+
+
+class EnumPositionMotor(
+    StandardReadable,
+    AsyncMovable[PositionT | float | str],
+    Subscribable[str],
+    Stoppable,
+    Generic[PositionT],
+):
+    """A motor moved between a fixed set of named positions, e.g. a filter or a stage
+    with in and out positions.
+
+    The positions are given as an enum mapping names to motor positions::
+
+        class FilterPosition(float, Enum):
+            OUT = 0.0
+            AL_100UM = 12.5
+            CU_50UM = 25.0
+
+        filter_wheel = EnumPositionMotor("XF:31ID1-OP{Fltr:1-Ax:X}Mtr", FilterPosition)
+        RE(bps.mv(filter_wheel, FilterPosition.CU_50UM))  # or 25.0, or "cu_50um"
+
+    Names that aren't Python identifiers, e.g. nicer ones for GUIs, can be given with
+    the functional API, ``Enum("FilterPosition", {"Cu 50 um": 25.0}, type=float)``, and
+    are matched as given, as well as upper-cased.
+
+    Parameters
+    ----------
+    prefix : str
+        PV of the motor record, e.g. ``"XF:31ID1-OP{Fltr:1-Ax:X}Mtr"``.
+    positions : type[PositionT]
+        Enum whose members name the positions, with the motor position of each as its
+        value.
+    name : str
+        Device name.
+    tolerance : float, optional
+        How far from a position the motor can be and still count as at it, for
+        ``position``. By default the motor's retry deadband (``.RDBD``), within which the
+        motor record stops correcting, or its resolution if larger.
+
+    Attributes
+    ----------
+    motor : Motor
+        The motor moving between the positions.
+    position : SignalR[str]
+        Name of the position the motor is at, or ``""`` between positions. This is the
+        device's reading, and what `subscribe_reading` follows, so reads, monitors and
+        subscriptions all report it, e.g. for a GUI to show.
+    positions : type[PositionT]
+        The enum of positions.
+    """
+
+    def __init__(
+        self,
+        prefix: str,
+        positions: type[PositionT],
+        name: str = "",
+        *,
+        tolerance: float | None = None,
+    ):
+        if not issubclass(positions, Enum) or not list(positions):
+            raise TypeError(f"positions must be a non-empty Enum class, got {positions!r}")
+        if bad := [
+            member.name
+            for member in positions
+            if isinstance(member.value, bool) or not isinstance(member.value, int | float)
+        ]:
+            raise TypeError(
+                f"positions {positions.__name__} must map names to motor positions; "
+                f"{', '.join(bad)} not numbers"
+            )
+        if tolerance is not None and tolerance < 0:
+            raise ValueError(f"tolerance must be 0 or more, got {tolerance}")
+        self.positions: type[PositionT] = positions
+        self._tolerance = tolerance
+        self.motor = Motor(prefix)
+        with self.add_children_as_readables(Format.HINTED_SIGNAL):
+            self.position = derived_signal_r(
+                self._position_name,
+                readback=self.motor.user_readback,
+                deadband=self.motor.deadband,
+                resolution=self.motor.motor_resolution,
+            )
+        super().__init__(name=name)
+
+    def _position_name(self, readback: float, deadband: float, resolution: float) -> str:
+        tolerance = (
+            self._tolerance if self._tolerance is not None else max(deadband, abs(resolution))
+        )
+        # The closest, in case positions are closer together than the tolerance
+        member = min(self.positions, key=lambda m: abs(m.value - readback))
+        return member.name if abs(member.value - readback) <= tolerance else ""
+
+    def _position(self, value: PositionT | float | str) -> PositionT:
+        """The position ``value`` asks for."""
+        if isinstance(value, self.positions):
+            return value
+        # bool is an int, but True/False aren't positions
+        if isinstance(value, int | float) and not isinstance(value, bool | Enum):
+            for member in self.positions:
+                if member.value == value:
+                    return member
+        elif isinstance(value, str) and not isinstance(value, Enum):
+            # The name as given, e.g. "Cu 50 um", or upper-cased, e.g. "cu_50um"
+            for name in (value, value.upper()):
+                if name in self.positions.__members__:
+                    return self.positions[name]
+        raise ValueError(
+            f"Can't set {self.name} to {value!r}; expected one of "
+            + ", ".join(f"{member.name} ({member.value})" for member in self.positions)
+            + f", as a {self.positions.__name__} member, its value, or its name"
+        )
+
+    @WatchableAsyncStatus.wrap
+    async def set(self, value: PositionT | float | str):
+        """Move the motor to one of the positions, and wait until it gets there.
+
+        Parameters
+        ----------
+        value : PositionT | float | str
+            The position, as a member of the positions enum, its value, e.g. ``25.0``,
+            or its name, either exactly or upper-cased, e.g. ``"CU_50UM"`` or
+            ``"cu_50um"``.
+
+        Raises
+        ------
+        ValueError
+            If ``value`` isn't one of the positions.
+        """
+        position = self._position(value)
+        move = self.motor.set(float(position.value))
+        async for update in forward_watcher_updates([move], self.name, combine=False):
+            yield update
+
+    async def stop(self, *, success: bool = False):
+        """Stop the motor, so pausing or aborting the RunEngine stops a move."""
+        await self.motor.stop(success=success)
+
+    def subscribe_reading(self, function: Callback[str]) -> None:
+        """Subscribe to the name of the position the motor is at, as ``position`` reads.
+
+        Subscribing the same function again doesn't add a second subscription, so one
+        `clear_sub` removes it.
+        """
+        self.position.subscribe_reading(function)
+
+    def clear_sub(self, function: Callback[str]) -> None:
+        """Remove a subscription previously passed to `subscribe_reading`."""
+        self.position.clear_sub(function)

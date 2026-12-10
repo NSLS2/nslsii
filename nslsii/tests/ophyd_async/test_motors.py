@@ -1,12 +1,14 @@
+from enum import Enum
 from typing import Annotated
 
 import bluesky.plan_stubs as bps
 import pytest
 from bluesky.run_engine import call_in_bluesky_event_loop
-from ophyd_async.core import init_devices
+from ophyd_async.core import init_devices, set_mock_value
 from ophyd_async.epics.motor import Motor
 
 from nslsii.ophyd_async.devices import (
+    EnumPositionMotor,
     AxisSuffix,
     KBMirror,
     MotorizedStage,
@@ -198,3 +200,155 @@ def test_stage_in_plans(RE):
     event = next(doc for name, doc in docs if name == "event")
     assert event["data"]["stage-x"] == 4.0
     assert event["data"]["stage-y"] == -2.5
+
+
+class _FilterPosition(float, Enum):
+    OUT = 0.0
+    AL_100UM = 12.5
+    CU_50UM = 25.0
+
+
+class _OtherPosition(float, Enum):
+    OUT = 0.0
+
+
+def _filter_wheel() -> EnumPositionMotor[_FilterPosition]:
+    with init_devices(mock=True):
+        wheel = EnumPositionMotor("XF:31ID1-OP{Fltr:1-Ax:X}Mtr", _FilterPosition, name="wheel")
+    return wheel
+
+
+@pytest.mark.parametrize(
+    "value, position",
+    [
+        (_FilterPosition.CU_50UM, 25.0),
+        (12.5, 12.5),
+        (25, 25.0),  # an int matching a position
+        ("cu_50um", 25.0),
+        ("Al_100um", 12.5),
+        ("OUT", 0.0),
+    ],
+)
+def test_enum_position_motor_moves_to_a_position(RE, value, position):
+    wheel = _filter_wheel()
+    set_mock_value(wheel.motor.user_readback, 99.0)
+
+    RE(bps.mv(wheel, value))
+
+    assert call_in_bluesky_event_loop(wheel.motor.user_readback.get_value()) == position
+
+
+@pytest.mark.parametrize(
+    "value", [5.0, 12.5 + 1e-12, "copper", True, _OtherPosition.OUT, None, [12.5]]
+)
+@pytest.mark.asyncio
+async def test_enum_position_motor_rejects_other_values(RE, value):
+    wheel = _filter_wheel()
+    with pytest.raises(ValueError, match="AL_100UM \\(12.5\\)"):
+        await wheel.set(value)
+
+
+@pytest.mark.asyncio
+async def test_enum_position_motor_forwards_progress_and_reads_its_position(RE):
+    wheel = _filter_wheel()
+    updates: list[dict] = []
+
+    status = wheel.set(_FilterPosition.AL_100UM)
+    status.watch(lambda **kwargs: updates.append(kwargs))
+    await status
+
+    assert updates[-1]["target"] == 12.5
+    assert set(await wheel.read()) == {"wheel-position"}
+
+
+def test_enum_position_motor_needs_numeric_positions():
+    class Named(Enum):
+        IN = "in"
+
+    class Empty(Enum):
+        pass
+
+    with pytest.raises(TypeError, match="IN not numbers"):
+        EnumPositionMotor("XF:T{F:1-Ax:X}Mtr", Named)
+    with pytest.raises(TypeError, match="non-empty"):
+        EnumPositionMotor("XF:T{F:1-Ax:X}Mtr", Empty)
+
+
+
+def test_enum_position_motor_matches_names_exactly_or_upper_cased(RE):
+    GuiPosition = Enum("GuiPosition", {"Out": 0.0, "Cu 50 um": 25.0, "IN": 12.5}, type=float)
+    with init_devices(mock=True):
+        stage = EnumPositionMotor("XF:31ID1-OP{Fltr:1-Ax:X}Mtr", GuiPosition, name="stage")
+
+    for value, position in [("Cu 50 um", 25.0), ("Out", 0.0), ("in", 12.5)]:
+        RE(bps.mv(stage, value))
+        assert call_in_bluesky_event_loop(stage.motor.user_readback.get_value()) == position
+
+    async def set_stage(value):
+        await stage.set(value)
+
+    for value in ["cu 50 um", "out"]:  # neither as given nor upper-cased
+        with pytest.raises(ValueError, match="Can't set stage"):
+            call_in_bluesky_event_loop(set_stage(value))
+
+
+@pytest.mark.parametrize(
+    "readback, tolerance, position",
+    [
+        (25.0, None, "CU_50UM"),
+        (25.005, None, "CU_50UM"),  # within the motor's 0.01 deadband
+        (25.05, None, ""),  # between positions
+        (25.05, 0.1, "CU_50UM"),  # an explicit tolerance overrides the deadband
+        (0.0, None, "OUT"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_enum_position_motor_reports_its_position(RE, readback, tolerance, position):
+    with init_devices(mock=True):
+        wheel = EnumPositionMotor(
+            "XF:31ID1-OP{Fltr:1-Ax:X}Mtr", _FilterPosition, name="wheel", tolerance=tolerance
+        )
+    set_mock_value(wheel.motor.deadband, 0.01)
+    set_mock_value(wheel.motor.user_readback, readback)
+
+    assert await wheel.position.get_value() == position
+    assert (await wheel.read())["wheel-position"]["value"] == position
+
+
+
+@pytest.mark.asyncio
+async def test_enum_position_motor_subscriptions_follow_its_position(RE):
+    wheel = _filter_wheel()
+    set_mock_value(wheel.motor.deadband, 0.01)
+    received: list[dict] = []
+
+    wheel.subscribe_reading(received.append)
+    wheel.subscribe_reading(received.append)  # no second subscription
+    set_mock_value(wheel.motor.user_readback, 25.0)
+    assert received[-1]["wheel-position"]["value"] == "CU_50UM"
+    count = len(received)
+
+    wheel.clear_sub(received.append)
+    set_mock_value(wheel.motor.user_readback, 0.0)
+    assert len(received) == count
+
+
+def test_enum_position_motor_monitor_events_match_their_descriptor(RE):
+    wheel = _filter_wheel()
+    set_mock_value(wheel.motor.deadband, 0.01)
+    docs: list[tuple[str, dict]] = []
+
+    def plan():
+        yield from bps.open_run()
+        yield from bps.monitor(wheel, name="wheel_position")
+        yield from bps.mv(wheel, _FilterPosition.AL_100UM)
+        yield from bps.unmonitor(wheel)
+        yield from bps.close_run()
+
+    RE(plan(), lambda name, doc: docs.append((name, doc)))
+
+    (descriptor,) = [d for n, d in docs if n == "descriptor" and d["name"] == "wheel_position"]
+    events = [d for n, d in docs if n == "event" and d["descriptor"] == descriptor["uid"]]
+    assert events[-1]["data"] == {"wheel-position": "AL_100UM"}
+    for event in events:
+        assert set(event["data"]) == set(descriptor["data_keys"])
