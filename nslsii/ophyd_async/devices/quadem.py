@@ -1,7 +1,8 @@
 """Ophyd-async components for current standard quadEM IOCs.
 
 ``QuadEM`` is an internal-step detector that reads scalar statistics from the
-normal ADCore plugins loaded by the quadEM IOC.
+normal ADCore plugins loaded by the quadEM IOC. ``NSLS2EM`` reads the same
+statistics from the continuously streaming NSLS-II electrometer IOC.
 """
 
 import asyncio
@@ -9,9 +10,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated as A
 
-import numpy as np
-
 from ophyd_async.core import (
+    DEFAULT_TIMEOUT,
     AsyncStatus,
     DetectorAcquireLogic,
     DetectorDataLogic,
@@ -23,10 +23,12 @@ from ophyd_async.core import (
     SignalRW,
     StandardDetector,
     StrictEnum,
+    SupersetEnum,
     TriggerInfo,
     merge_gathered_dicts,
     non_zero,
     set_and_wait_for_value,
+    wait_for_value,
 )
 from ophyd_async.epics.adcore import NDArrayBaseIO, NDPluginBaseIO, NDStatsIO
 from ophyd_async.epics.core import (
@@ -48,6 +50,9 @@ __all__ = [
     "QuadEMAcquireLogic",
     "QuadEMStatisticsDataLogic",
     "QuadEM",
+    "NSLS2EMInternalTriggerLogic",
+    "NSLS2EMAcquireLogic",
+    "NSLS2EM",
 ]
 
 QUADEM_TIME_SERIES_CHANNELS: Mapping[str, str] = {
@@ -83,8 +88,12 @@ class QuadEMAcquireMode(StrictEnum):
     SINGLE = "Single"
 
 
-class QuadEMGeometry(StrictEnum):
-    """Stable position-geometry values exposed by quadEM controllers.
+class QuadEMGeometry(SupersetEnum):
+    """Position-geometry values exposed by quadEM controllers.
+
+    IOCs may expose only some of these values: quadEM releases before R9-6
+    offer only ``Diamond`` and ``Square``, before R9-7 no ``Custom``, and the
+    NSLS-II electrometer IOC has no ``Custom``.
 
     Attributes
     ----------
@@ -146,8 +155,8 @@ class QuadEMDriverIO(NDArrayBaseIO):
     read_format: A[SignalRW[str], PvSuffix.rbv("ReadFormat")]
     trigger_mode: A[SignalRW[str], PvSuffix.rbv("TriggerMode")]
     num_channels: A[SignalRW[str], PvSuffix.rbv("NumChannels")]
-    model: A[SignalR[int], PvSuffix("Model")]
-    firmware: A[SignalR[np.ndarray], PvSuffix("Firmware")]
+    model: A[SignalR[str], PvSuffix("Model")]
+    firmware: A[SignalR[str], PvSuffix("Firmware")]
 
     # These model-specific controls are never set by the generic acquisition
     # lifecycle.
@@ -304,6 +313,109 @@ class QuadEMAcquireLogic(DetectorAcquireLogic):
 
 
 @dataclass
+class NSLS2EMInternalTriggerLogic(DetectorTriggerLogic):
+    """Configure a continuously acquiring NSLS2EM for internal step triggers.
+
+    Parameters
+    ----------
+    driver : QuadEMDriverIO
+        Controller signals to configure.
+    stats : Sequence[QuadEMStatsIO]
+        Statistics plugins that must receive callbacks for each averaging window.
+
+    Notes
+    -----
+    Preparation selects continuous acquisition, enables the supplied statistics
+    callbacks and their basic statistics computation, and sets a nonzero
+    ``livetime`` as the averaging time. It never starts or stops acquisition.
+    """
+
+    driver: QuadEMDriverIO
+    stats: Sequence[QuadEMStatsIO]
+
+    def config_sigs(self) -> set[SignalR]:
+        return {
+            self.driver.acquire_mode,
+            self.driver.averaging_time,
+            self.driver.values_per_read,
+            self.driver.sample_time,
+            self.driver.num_average,
+        }
+
+    async def prepare_internal(self, num: int, livetime: float, deadtime: float) -> None:
+        if num != 1:
+            raise ValueError("NSLS2EM only supports one exposure per trigger")
+        if deadtime != 0:
+            raise ValueError("NSLS2EM does not support a nonzero deadtime")
+
+        operations = [
+            self.driver.acquire_mode.set(QuadEMAcquireMode.CONTINUOUS),
+            *(stats.enable_callbacks.set(EnableDisable.ENABLE) for stats in self.stats),
+            *(stats.compute_statistics.set(True) for stats in self.stats),
+        ]
+        if livetime > 0:
+            operations.append(self.driver.averaging_time.set(livetime))
+        await asyncio.gather(*operations)
+
+    async def default_trigger_info(self) -> TriggerInfo:
+        return TriggerInfo()
+
+
+class NSLS2EMAcquireLogic(DetectorAcquireLogic):
+    """Wait for statistics of a fresh averaging window from a streaming NSLS2EM.
+
+    Parameters
+    ----------
+    driver : QuadEMDriverIO
+        Controller whose ``Acquire`` record restarts the averaging window.
+    stats : Sequence[QuadEMStatsIO]
+        Statistics plugins that must process the fresh window.
+
+    Notes
+    -----
+    The IOC must already be acquiring; this logic never starts or stops it.
+    When the NSLS-II electrometer driver stops, it stops reading the stream
+    without flushing it, so a restart first reads samples buffered while stopped.
+
+    Each trigger writes ``Acquire`` again, which makes the quadEM driver flush
+    its ring buffer and restart the averaging window, then waits until every
+    statistics plugin has processed an array created after the flush. The wait
+    fails after the averaging time plus ``DEFAULT_TIMEOUT``, for example when
+    the electrometer stream is stopped.
+    """
+
+    def __init__(self, driver: QuadEMDriverIO, stats: Sequence[QuadEMStatsIO]) -> None:
+        self.driver = driver
+        self.stats = stats
+        self.last_stale_array: int | None = None
+
+    async def start_acquiring(self) -> None:
+        if not await self.driver.acquire.get_value():
+            raise RuntimeError(
+                f"{self.driver.acquire.source} is not acquiring; "
+                "NSLS2EM requires the IOC to stream continuously"
+            )
+        await self.driver.acquire.set(True)
+        self.last_stale_array = await self.driver.array_counter.get_value()
+
+    async def wait_for_idle(self) -> None:
+        if self.last_stale_array is None:
+            return
+        last_stale_array = self.last_stale_array
+
+        def created_after_flush(unique_id: int) -> bool:
+            return unique_id > last_stale_array
+
+        timeout = await self.driver.averaging_time.get_value() + DEFAULT_TIMEOUT
+        await asyncio.gather(
+            *(wait_for_value(stats.unique_id, created_after_flush, timeout) for stats in self.stats)
+        )
+
+    async def ensure_stopped(self) -> None:
+        """Leave the IOC acquiring."""
+
+
+@dataclass
 class _QuadEMSignalsDataProvider(ReadableDataProvider):
     """Read all selected scalar statistics concurrently."""
 
@@ -403,9 +515,50 @@ class QuadEM(StandardDetector):
         primary_signals = tuple(stats_plugin.mean_value for stats_plugin in stats)
         hinted_signals = tuple(self.current[index].mean_value for index in self.current)
         self._statistics_data_logic = QuadEMStatisticsDataLogic(self.driver, primary_signals, hinted_signals)
-        self.add_detector_logics(
-            QuadEMInternalTriggerLogic(self.driver, stats),
-            QuadEMAcquireLogic(self.driver),
-            self._statistics_data_logic,
-        )
+        self.add_detector_logics(*self._create_acquisition_logics(stats), self._statistics_data_logic)
         super().__init__(name=name)
+
+    def _create_acquisition_logics(
+        self, stats: Sequence[QuadEMStatsIO]
+    ) -> tuple[DetectorTriggerLogic, DetectorAcquireLogic]:
+        return QuadEMInternalTriggerLogic(self.driver, stats), QuadEMAcquireLogic(self.driver)
+
+
+class NSLS2EM(QuadEM):
+    """Internal-step detector for the NSLS-II electrometer IOC (``nsls2em-ioc``).
+
+    Parameters
+    ----------
+    prefix : str
+        PV prefix of the electrometer, such as ``"XF:31ID1-BI{EM:1}"``.
+    plugins : Mapping[str, NDPluginBaseIO], optional
+        Additional ADCore plugins keyed by child attribute name, as for
+        ``QuadEM``; for example ``QuadEMStatsIO(f"{prefix}EVR:")`` for the
+        statistics of the hardware timestamps.
+    name : str, optional
+        Ophyd device name.
+
+    Notes
+    -----
+    Events and hints are those of ``QuadEM``. Unlike ``QuadEM``, the IOC
+    must already stream continuously (``Acquire`` and the electrometer stream
+    ``SRun-Sp`` both running, as its ``Autostart`` sets them), and the detector
+    never stops it: each trigger restarts the continuous averaging window and
+    waits for statistics computed after the trigger. See
+    ``NSLS2EMAcquireLogic``. The IOC driver computes only the ``Diamond`` and
+    ``Square`` geometries; ``SquareCC`` computes ``Diamond`` positions.
+    """
+
+    def __init__(
+        self,
+        prefix: str,
+        *,
+        plugins: Mapping[str, NDPluginBaseIO] | None = None,
+        name: str = "",
+    ) -> None:
+        super().__init__(prefix, plugins=plugins, name=name)
+
+    def _create_acquisition_logics(
+        self, stats: Sequence[QuadEMStatsIO]
+    ) -> tuple[DetectorTriggerLogic, DetectorAcquireLogic]:
+        return NSLS2EMInternalTriggerLogic(self.driver, stats), NSLS2EMAcquireLogic(self.driver, stats)

@@ -1,5 +1,8 @@
 from .adcore import NDTimeSeriesIO, NDTimeSeriesNIO
 from .quadem import (
+    NSLS2EM,
+    NSLS2EMAcquireLogic,
+    NSLS2EMInternalTriggerLogic,
     QuadEM,
     QuadEMAcquireLogic,
     QuadEMAcquireMode,
@@ -74,6 +77,9 @@ from .xspress3 import (
 __all__ = [
     "NDTimeSeriesIO",
     "NDTimeSeriesNIO",
+    "NSLS2EM",
+    "NSLS2EMAcquireLogic",
+    "NSLS2EMInternalTriggerLogic",
     "QuadEM",
     "QuadEMAcquireLogic",
     "QuadEMAcquireMode",

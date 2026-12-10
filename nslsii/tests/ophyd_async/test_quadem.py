@@ -23,6 +23,7 @@ from tiled.server import SimpleTiledServer
 from nslsii.ophyd_async.devices import (
     NDTimeSeriesIO,
     NDTimeSeriesNIO,
+    NSLS2EM,
     QUADEM_TIME_SERIES_CHANNELS,
     QuadEM,
     QuadEMAcquireMode,
@@ -66,6 +67,11 @@ async def _complete_trigger(device: QuadEM) -> None:
             await status
         finally:
             set_mock_put_proceeds(device.driver.acquire, True)
+
+
+async def _assert_pending(status) -> None:
+    done, _ = await asyncio.wait({status.task}, timeout=0.2)
+    assert not done
 
 
 @pytest.mark.asyncio
@@ -240,3 +246,69 @@ def test_quadem_writes_scalar_statistics_to_tiled() -> None:
         primary = client.values().last()["primary"]
         for expected, stats_plugin in enumerate(stats, start=1):
             assert primary[stats_plugin.mean_value.name].read().item() == float(expected)
+
+
+@pytest.mark.asyncio
+async def test_nsls2em_prepares_continuous_acquisition_and_leaves_ioc_streaming() -> None:
+    device = NSLS2EM("TEST:EM:", name="em")
+    await device.connect(mock=True)
+    set_mock_value(device.driver.acquire, True)
+    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.SINGLE)
+
+    await device.stage()
+    await device.prepare(TriggerInfo(livetime=0.25))
+    assert await device.driver.acquire_mode.get_value() == QuadEMAcquireMode.CONTINUOUS
+    assert await device.driver.averaging_time.get_value() == 0.25
+    for stats_plugin in _primary_stats(device):
+        assert await stats_plugin.enable_callbacks.get_value() == EnableDisable.ENABLE
+        assert await stats_plugin.compute_statistics.get_value() is True
+    await device.unstage()
+
+    assert await device.driver.acquire.get_value() is True
+    assert get_mock_put(device.driver.acquire).await_args_list == []
+
+
+@pytest.mark.asyncio
+async def test_nsls2em_trigger_waits_for_statistics_created_after_restart() -> None:
+    device = NSLS2EM("TEST:EM:", name="em")
+    await device.connect(mock=True)
+    stats = _primary_stats(device)
+    set_mock_value(device.driver.acquire, True)
+    set_mock_value(device.driver.array_counter, 6)
+    for stats_plugin in stats:
+        set_mock_value(stats_plugin.unique_id, 6)
+    restarted = asyncio.Event()
+
+    def create_array_during_restart(value: bool) -> None:
+        # This array was created before the restart completed, so it is stale.
+        set_mock_value(device.driver.array_counter, 7)
+        for stats_plugin in stats:
+            set_mock_value(stats_plugin.unique_id, 7)
+        restarted.set()
+
+    await device.stage()
+    with callback_on_mock_put(device.driver.acquire, create_array_during_restart):
+        status = device.trigger()
+        await asyncio.wait_for(restarted.wait(), timeout=1)
+    assert get_mock_put(device.driver.acquire).await_args_list == [call(True)]
+    await _assert_pending(status)
+
+    for stats_plugin in stats[:-1]:
+        set_mock_value(stats_plugin.unique_id, 8)
+    await _assert_pending(status)
+
+    set_mock_value(stats[-1].unique_id, 8)
+    await asyncio.wait_for(status, timeout=1)
+    assert status.success
+
+
+@pytest.mark.asyncio
+async def test_nsls2em_trigger_does_not_start_stopped_ioc() -> None:
+    device = NSLS2EM("TEST:EM:", name="em")
+    await device.connect(mock=True)
+    set_mock_value(device.driver.acquire, False)
+
+    await device.stage()
+    with pytest.raises(RuntimeError, match="not acquiring"):
+        await device.trigger()
+    assert get_mock_put(device.driver.acquire).await_args_list == []
