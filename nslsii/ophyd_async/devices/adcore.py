@@ -5,7 +5,7 @@ from typing import Annotated as A
 
 import numpy as np
 
-from ophyd_async.core import DeviceMap, SignalR, SignalRW, non_zero
+from ophyd_async.core import Array1D, DeviceMap, SignalR, SignalRW, non_zero
 from ophyd_async.epics.adcore import NDPluginBaseIO
 from ophyd_async.epics.core import EpicsDevice, EpicsOptions, PvSuffix
 
@@ -24,7 +24,7 @@ class NDTimeSeriesNIO(EpicsDevice):
     """
 
     name_: A[SignalRW[str], PvSuffix("Name")]
-    time_series: A[SignalR[np.ndarray], PvSuffix("TimeSeries")]
+    time_series: A[SignalR[Array1D[np.float64]], PvSuffix("TimeSeries")]
 
 
 class NDTimeSeriesIO(NDPluginBaseIO):
@@ -57,8 +57,8 @@ class NDTimeSeriesIO(NDPluginBaseIO):
     ts_num_average: A[SignalR[int], PvSuffix("TSNumAverage")]
     ts_elapsed_time: A[SignalR[float], PvSuffix("TSElapsedTime")]
     ts_acquire_mode: A[SignalRW[str], PvSuffix.rbv("TSAcquireMode")]
-    ts_timestamp: A[SignalR[np.ndarray], PvSuffix("TSTimestamp")]
-    ts_time_axis: A[SignalR[np.ndarray], PvSuffix("TSTimeAxis")]
+    ts_timestamp: A[SignalR[Array1D[np.float64]], PvSuffix("TSTimestamp")]
+    ts_time_axis: A[SignalR[Array1D[np.float64]], PvSuffix("TSTimeAxis")]
 
     def __init__(
         self,

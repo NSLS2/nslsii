@@ -223,6 +223,16 @@ class QuadEMStatsIO(NDStatsIO):
     net: A[SignalR[float], PvSuffix("Net_RBV")]
 
 
+async def _select_internal_trigger_mode(driver: QuadEMDriverIO) -> None:
+    """Select the internal trigger mode, which quadEM templates always list first.
+
+    Its label depends on the controller model, for example ``Internal``,
+    ``Free run``, or ``OFF``.
+    """
+    datakey = (await driver.trigger_mode.describe())[driver.trigger_mode.name]
+    await driver.trigger_mode.set(datakey["choices"][0])
+
+
 @dataclass
 class QuadEMInternalTriggerLogic(DetectorTriggerLogic):
     """Configure a single internally triggered quadEM acquisition.
@@ -236,9 +246,9 @@ class QuadEMInternalTriggerLogic(DetectorTriggerLogic):
 
     Notes
     -----
-    Preparation sets single-acquisition mode, waits for plugins, enables the
-    supplied statistics callbacks, and enables basic statistics computation on
-    those plugins.
+    Preparation selects the internal trigger mode and single-acquisition mode,
+    waits for plugins, enables the supplied statistics callbacks, and enables
+    basic statistics computation on those plugins.
     """
 
     driver: QuadEMDriverIO
@@ -262,6 +272,7 @@ class QuadEMInternalTriggerLogic(DetectorTriggerLogic):
             raise ValueError("QuadEM does not support a nonzero deadtime")
 
         operations = [
+            _select_internal_trigger_mode(self.driver),
             self.driver.acquire_mode.set(QuadEMAcquireMode.SINGLE),
             self.driver.num_acquire.set(1),
             self.driver.wait_for_plugins.set(True),
@@ -287,7 +298,9 @@ class QuadEMAcquireLogic(DetectorAcquireLogic):
     Notes
     -----
     Both ``stage`` and ``unstage`` stop the IOC. A previous continuous
-    acquisition is not restored automatically.
+    acquisition is not restored automatically. Waiting for an acquisition to
+    finish fails after the averaging time plus ``DEFAULT_TIMEOUT``, for
+    example when the IOC stops receiving samples.
     """
 
     def __init__(self, driver: QuadEMDriverIO) -> None:
@@ -295,9 +308,11 @@ class QuadEMAcquireLogic(DetectorAcquireLogic):
         self.acquire_status: AsyncStatus | None = None
 
     async def start_acquiring(self) -> None:
+        averaging_time = await self.driver.averaging_time.get_value()
         self.acquire_status = await set_and_wait_for_value(
             self.driver.acquire,
             True,
+            set_timeout=averaging_time + DEFAULT_TIMEOUT,
             wait_for_set_completion=False,
         )
 
@@ -325,9 +340,10 @@ class NSLS2EMInternalTriggerLogic(DetectorTriggerLogic):
 
     Notes
     -----
-    Preparation selects continuous acquisition, enables the supplied statistics
-    callbacks and their basic statistics computation, and sets a nonzero
-    ``livetime`` as the averaging time. It never starts or stops acquisition.
+    Preparation selects the internal trigger mode and continuous acquisition,
+    enables the supplied statistics callbacks and their basic statistics
+    computation, and sets a nonzero ``livetime`` as the averaging time. It never
+    starts or stops acquisition.
     """
 
     driver: QuadEMDriverIO
@@ -349,6 +365,7 @@ class NSLS2EMInternalTriggerLogic(DetectorTriggerLogic):
             raise ValueError("NSLS2EM does not support a nonzero deadtime")
 
         operations = [
+            _select_internal_trigger_mode(self.driver),
             self.driver.acquire_mode.set(QuadEMAcquireMode.CONTINUOUS),
             *(stats.enable_callbacks.set(EnableDisable.ENABLE) for stats in self.stats),
             *(stats.compute_statistics.set(True) for stats in self.stats),

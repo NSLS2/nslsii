@@ -15,6 +15,7 @@ from ophyd_async.core import (
     set_mock_value,
     wait_for_value,
 )
+from ophyd_async.core._mock_signal_utils import _get_mock_signal_backend
 from ophyd_async.epics.adcore import NDArrayBaseIO, NDPluginBaseIO
 from tiled.client import from_uri
 from tiled.server import SimpleTiledServer
@@ -47,6 +48,18 @@ def _primary_stats(device: QuadEM) -> tuple[QuadEMStatsIO, ...]:
 
 def _source_without_mock_prefix(signal) -> str:
     return signal.source.removeprefix("mock+")
+
+
+def _set_mock_choices(signal, choices: list[str]) -> None:
+    # ophyd-async has no public helper to give a mock string signal the menu
+    # that a real enum record reports.
+    _get_mock_signal_backend(signal).soft_backend.metadata["choices"] = choices
+
+
+async def _connect_mock(device: QuadEM) -> None:
+    await device.connect(mock=True)
+    _set_mock_choices(device.driver.trigger_mode, ["Free run", "Ext. trig.", "Ext. bulb", "Ext. gate"])
+
 
 
 async def _complete_trigger(device: QuadEM) -> None:
@@ -92,7 +105,7 @@ async def test_quadem_topology_reuses_adcore_plugins() -> None:
 @pytest.mark.asyncio
 async def test_quadem_reads_scalar_statistics_from_standard_detector() -> None:
     device = QuadEM("TEST:QEM:", name="qem")
-    await device.connect(mock=True)
+    await _connect_mock(device)
     stats = _primary_stats(device)
     expected_values = {stats_plugin.mean_value.name: float(index) for index, stats_plugin in enumerate(stats)}
     for stats_plugin, value in zip(stats, expected_values.values(), strict=True):
@@ -122,7 +135,7 @@ async def test_quadem_reads_scalar_statistics_from_standard_detector() -> None:
 @pytest.mark.asyncio
 async def test_quadem_preparation_and_lifecycle() -> None:
     device = QuadEM("TEST:QEM:", name="qem")
-    await device.connect(mock=True)
+    await _connect_mock(device)
     stats = _primary_stats(device)
     for stats_plugin in stats:
         set_mock_value(stats_plugin.compute_statistics, False)
@@ -157,7 +170,7 @@ async def test_quadem_preparation_and_lifecycle() -> None:
 @pytest.mark.asyncio
 async def test_quadem_trigger_waits_for_acquire_to_clear() -> None:
     device = QuadEM("TEST:QEM:", name="qem")
-    await device.connect(mock=True)
+    await _connect_mock(device)
     await device.stage()
 
     acquisition_started = asyncio.Event()
@@ -180,6 +193,25 @@ async def test_quadem_trigger_waits_for_acquire_to_clear() -> None:
             assert status.success
         finally:
             set_mock_put_proceeds(device.driver.acquire, True)
+
+
+@pytest.mark.asyncio
+async def test_quadem_trigger_fails_when_acquisition_never_finishes(monkeypatch) -> None:
+    monkeypatch.setattr("nslsii.ophyd_async.devices.quadem.DEFAULT_TIMEOUT", 0.1)
+    device = QuadEM("TEST:QEM:", name="qem")
+    await _connect_mock(device)
+    set_mock_value(device.driver.averaging_time, 0.05)
+    await device.stage()
+
+    set_mock_put_proceeds(device.driver.acquire, False)
+    try:
+        status = device.trigger()
+        done, _ = await asyncio.wait({status.task}, timeout=2)
+        assert done
+        assert isinstance(status.exception(), TimeoutError)
+    finally:
+        set_mock_put_proceeds(device.driver.acquire, True)
+
 
 
 @pytest.mark.asyncio
@@ -227,7 +259,7 @@ async def test_quadem_calibration_controls_are_opt_in() -> None:
 
 def test_quadem_writes_scalar_statistics_to_tiled() -> None:
     device = QuadEM("TEST:QEM:", name="qem")
-    asyncio.run(device.connect(mock=True))
+    asyncio.run(_connect_mock(device))
     stats = _primary_stats(device)
     for expected, stats_plugin in enumerate(stats, start=1):
         set_mock_value(stats_plugin.mean_value, float(expected))
@@ -251,7 +283,7 @@ def test_quadem_writes_scalar_statistics_to_tiled() -> None:
 @pytest.mark.asyncio
 async def test_nsls2em_prepares_continuous_acquisition_and_leaves_ioc_streaming() -> None:
     device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
+    await _connect_mock(device)
     set_mock_value(device.driver.acquire, True)
     set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.SINGLE)
 
@@ -271,7 +303,7 @@ async def test_nsls2em_prepares_continuous_acquisition_and_leaves_ioc_streaming(
 @pytest.mark.asyncio
 async def test_nsls2em_trigger_waits_for_statistics_created_after_restart() -> None:
     device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
+    await _connect_mock(device)
     stats = _primary_stats(device)
     set_mock_value(device.driver.acquire, True)
     set_mock_value(device.driver.array_counter, 6)
@@ -305,10 +337,29 @@ async def test_nsls2em_trigger_waits_for_statistics_created_after_restart() -> N
 @pytest.mark.asyncio
 async def test_nsls2em_trigger_does_not_start_stopped_ioc() -> None:
     device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
+    await _connect_mock(device)
     set_mock_value(device.driver.acquire, False)
 
     await device.stage()
     with pytest.raises(RuntimeError, match="not acquiring"):
         await device.trigger()
     assert get_mock_put(device.driver.acquire).await_args_list == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("detector_class", "choices", "external_mode"),
+    [
+        (QuadEM, ["OFF", "ON"], "ON"),
+        (NSLS2EM, ["Free run", "Ext. trig.", "Ext. bulb", "Ext. gate"], "Ext. bulb"),
+    ],
+)
+async def test_prepare_selects_internal_trigger_mode(detector_class, choices, external_mode) -> None:
+    device = detector_class("TEST:EM:", name="em")
+    await device.connect(mock=True)
+    _set_mock_choices(device.driver.trigger_mode, choices)
+    set_mock_value(device.driver.trigger_mode, external_mode)
+
+    await device.prepare(TriggerInfo())
+
+    assert await device.driver.trigger_mode.get_value() == choices[0]
