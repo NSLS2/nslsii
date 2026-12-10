@@ -224,7 +224,6 @@ def _filter_wheel() -> EnumPositionMotor[_FilterPosition]:
         (_FilterPosition.CU_50UM, 25.0),
         (12.5, 12.5),
         (25, 25.0),  # an int matching a position
-        (12.5 + 1e-12, 12.5),  # float round-off
         ("cu_50um", 25.0),
         ("Al_100um", 12.5),
         ("OUT", 0.0),
@@ -239,7 +238,9 @@ def test_enum_position_motor_moves_to_a_position(RE, value, position):
     assert call_in_bluesky_event_loop(wheel.motor.user_readback.get_value()) == position
 
 
-@pytest.mark.parametrize("value", [5.0, "copper", True, _OtherPosition.OUT, None, [12.5]])
+@pytest.mark.parametrize(
+    "value", [5.0, 12.5 + 1e-12, "copper", True, _OtherPosition.OUT, None, [12.5]]
+)
 @pytest.mark.asyncio
 async def test_enum_position_motor_rejects_other_values(RE, value):
     wheel = _filter_wheel()

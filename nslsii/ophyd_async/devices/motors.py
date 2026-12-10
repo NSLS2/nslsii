@@ -7,7 +7,6 @@ PV names follow the NSLS-II convention ``{prefix}-Ax:{axis}}}Mtr``, e.g. with
 """
 
 import asyncio
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -414,7 +413,7 @@ class EnumPositionMotor(
         # bool is an int, but True/False aren't positions
         if isinstance(value, int | float) and not isinstance(value, bool | Enum):
             for member in self.positions:
-                if math.isclose(member.value, value):
+                if member.value == value:
                     return member
         elif isinstance(value, str) and not isinstance(value, Enum):
             # The name as given, e.g. "Cu 50 um", or upper-cased, e.g. "cu_50um"
