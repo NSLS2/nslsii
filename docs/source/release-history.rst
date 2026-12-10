@@ -2,8 +2,93 @@
 Release History
 ***************
 
-v0.11.10 (2026-08-24)
+v0.13.1 (2026-11-25)
 ====================
+What's Changed
+..............
+* ``configure_bluesky_tracing`` labels spans with the service name ``bluesky`` when neither ``OTEL_SERVICE_NAME`` nor ``service.name`` in ``OTEL_RESOURCE_ATTRIBUTES`` is set (previously ``unknown_service:<executable>``, such as ``unknown_service:python``; update trace queries and dashboards that filter on it) by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/336
+
+**Full Changelog**: https://github.com/NSLS2/nslsii/compare/v0.13.0...v0.13.1
+
+
+v0.13.0 (2026-11-24)
+====================
+What's Changed
+..............
+* Trim the document log of ``configure_bluesky_json_logging``: datum, datum page, and stream datum documents are no longer summarized; events are summarized only with the new ``log_events=True`` keyword, and only their ``descriptor`` and ``seq_num``; each stop summary adds the run's ``num_events`` by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/328
+* Ophyd-async multi-axis motor stages in ``nslsii.ophyd_async.devices``: ``MotorizedStage``, a base class that creates an EPICS ``Motor`` for each annotated axis following the NSLS-II PV naming convention and moves any subset of axes together, and ``XYStage``, ``XYZStage``, ``XZStage``, and ``YZStage`` by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/330
+* Write the ``bluesky_tiled_plugins`` logger, which includes the ``TiledWriter`` messages, to the JSON log of ``configure_bluesky_json_logging`` by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/332
+* Ophyd-async devices in ``nslsii.ophyd_async.devices``: ``Slits``, whose horizontal and vertical gaps and centers are movable ``SlitGap`` and ``SlitCenter`` devices that finish an interrupted move when the RunEngine resumes, and the ``move_slits`` plan; ``Shutter`` and ``PPSShutter`` for two-button shutters and gate valves, with ``InterlockAcknowledge``; and ``NSLS2StorageRing``. Add ``nslsii.suspenders.BeamCurrentSuspender``, which suspends on low storage ring beam current except while the ring is in shutdown or maintenance, by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/331
+* More motor stages: ``XYThetaStage``, ``XYZThetaStage``, ``XYPitchStage``, ``XYPitchRollYawStage``, ``XYZPitchRollYawStage`` (e.g. hexapods), and ``KBMirror``; ``AxisSuffix`` in an axis's ``Annotated`` metadata sets its default PV axis component. ``Slits`` accepts a PV prefix for each blade pair (``horizontal_prefix``, ``vertical_prefix``) or blade, for slits split across controllers, by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/333
+* Add ``nslsii.configure_bluesky_tracing()``, which exports the OpenTelemetry spans of the process, such as those of RunEngine runs and messages and of ophyd ``Status`` objects, to an OTLP/HTTP collector configured by the standard ``OTEL_*`` environment variables. Adds the dependencies ``opentelemetry-sdk`` and ``opentelemetry-exporter-otlp-proto-http`` by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/334
+
+**Breaking Changes**
+
+* The document log of ``configure_bluesky_json_logging`` no longer has datum, datum page, or stream datum lines, has event lines only with ``log_events=True``, and its event lines no longer include ``uid``. Update log queries and dashboards that use them (https://github.com/NSLS2/nslsii/pull/328)
+* Requires ``bluesky>=1.16``; v0.12.1 required ``bluesky>=1.8.1`` (https://github.com/NSLS2/nslsii/pull/331)
+
+**Full Changelog**: https://github.com/NSLS2/nslsii/compare/v0.12.1...v0.13.0
+
+
+v0.12.1 (2026-11-13)
+====================
+What's Changed
+..............
+* Add an "Active Proposal Information" heading to ``nslsii.utils.print_proposal_info`` output by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/320
+* Fix ``NSLS2PathProvider`` with a Windows ``base_write_dir`` and no ``separator``: the date directories of the read path (``directory_uri``) now use ``/`` instead of ``\``, and only the write path uses ``\`` by `@sligara7 <https://github.com/sligara7>`_ in https://github.com/NSLS2/nslsii/pull/321
+* Bluesky JSON-lines logs (``configure_bluesky_json_logging``) are no longer rotated by Python. Each file is reopened at its path when it is renamed or deleted, so external tools such as ``logrotate`` can rotate it by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/323
+* Require ``ophyd-async[ca]>=0.21.4``, which fixes the data key ``dtype`` and ``shape`` of one-dimensional and batched scalar Xspress3 streams by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/324
+* Xspress3 ophyd-async device fixes: externally edge-triggered acquisition uses the ``TTL Veto Only`` trigger mode instead of ``TTL + Internal``; connects to IOCs whose ROI time-series control record has fewer choices; removes the unused ``driver.soft_trigger`` signal, which older IOCs do not have by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/317
+
+**Upgrade Notes**
+
+* If you use ``configure_bluesky_json_logging``, rotate ``$BLUESKY_JSON_LOG_DIR/*.jsonl`` outside Python (for example with ``logrotate``), or the files grow without bound. Rotating by renaming or deleting the file is supported; the next record is written to a new file at the original path (https://github.com/NSLS2/nslsii/pull/323)
+* ``Xspress3DriverIO.soft_trigger`` is removed (https://github.com/NSLS2/nslsii/pull/317)
+
+**Full Changelog**: https://github.com/NSLS2/nslsii/compare/v0.12.0...v0.12.1
+
+
+v0.12.0 (2026-11-05)
+====================
+What's Changed
+..............
+* Optionally store startup-code git metadata in ``RE.md["startup_git_metadata"]`` (``ref``, ``branch``, ``dirty``) via the new ``configure_base(startup_dir=...)`` argument by `@josephhanrahan <https://github.com/josephhanrahan>`_ in https://github.com/NSLS2/nslsii/pull/266
+* Allow for passing through a Windows drive letter to ``NSLS2PathProvider``: new ``base_data_dir`` and ``base_write_dir`` arguments, ``directory_uri`` in the returned ``PathInfo``, string ``granularity`` names, and new ``TimestampFilenameProvider`` and ``REMetadataFilenameProvider`` by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/231
+* Add ``scan_id_padding`` parameter (default 6) to ``NSLS2PathProvider`` by `@sligara7 <https://github.com/sligara7>`_ in https://github.com/NSLS2/nslsii/pull/308
+* Remove old, now unused files (``.travis.yml``, ``.flake8``, deploy key) by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/310
+* Split ``nslsii.utils`` into a package; add ``ProposalIDPrompt``, an IPython prompt showing the current ``data_session`` by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/312
+* Pin the supported Python versions; remove the unused ``shortuuid`` dependency by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/311
+* ``NSLS2PathProvider`` passes the data key name to its filename provider by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/313
+* Make ``dev`` the default environment for the pixi dev tasks by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/314
+* Ophyd-async device for the Xspress3 detector (community IOC): ``Xspress3Detector``, ``Xspress3HDFWriterFactory``, and related classes in ``nslsii.ophyd_async.devices``. Also fixes ``import nslsii.ophyd_async.devices``, which failed in v0.11.10 with ``ModuleNotFoundError: No module named 'rbd9103'``, by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/269
+* Add profile helpers ``nslsii.utils.print_proposal_info`` and ``nslsii.utils.print_version_info``; move ``RBD9103`` to ``ophyd_async.epics.core`` imports by `@jwlodek <https://github.com/jwlodek>`_ in https://github.com/NSLS2/nslsii/pull/316
+* Add opt-in JSON-lines logging for Bluesky sessions: ``nslsii.configure_bluesky_json_logging(RE=RE)`` writes log records and Bluesky document summaries to ``$BLUESKY_JSON_LOG_DIR`` (default ``/var/log/bluesky``) for log collectors such as Grafana Alloy/Loki by `@thopkins32 <https://github.com/thopkins32>`_ in https://github.com/NSLS2/nslsii/pull/315
+
+**Breaking Changes**
+
+* ``nslsii.ophyd_async.AcqModeFilenameProvider`` is removed; use ``REMetadataFilenameProvider`` or ``TimestampFilenameProvider`` instead (https://github.com/NSLS2/nslsii/pull/231)
+* ``NSLS2PathProvider`` constructor changes (https://github.com/NSLS2/nslsii/pull/231):
+
+  * ``beamline_tla`` and ``beamline_tla_suffix`` are removed; pass ``base_data_dir=PurePosixPath("/nsls2/data/<tla>/proposals")`` instead
+  * Positional parameter order is now ``metadata_dict, base_data_dir, base_write_dir, filename_provider, granularity, separator, include_scan_id_dir, scan_id_padding``. Pass everything after ``metadata_dict`` by keyword: a v0.11.10-style ``NSLS2PathProvider(RE.md, UUIDFilenameProvider())`` now raises ``TypeError`` when a path is generated
+  * Raises ``ValueError`` at construction if ``base_data_dir`` is not given and neither ``ENDSTATION_ACRONYM`` nor ``BEAMLINE_ACRONYM`` is set (previously it silently produced ``/nsls2/data/proposals/...``)
+  * ``generate_directory_path()`` is no longer public
+
+* ``NSLS2PathProvider`` now calls ``filename_provider(datakey_name)``, so custom filename providers must accept the ophyd-async ``FilenameProvider`` signature ``__call__(self, datakey_name: str | None = None)``. ``TimestampFilenameProvider`` and ``REMetadataFilenameProvider`` prefix filenames with the data key name; ``UUIDFilenameProvider`` output is unchanged (https://github.com/NSLS2/nslsii/pull/313)
+* Requires ``ophyd-async[ca]>=0.21.3`` (https://github.com/NSLS2/nslsii/pull/269)
+* Requires Python ``>=3.11,<3.14``; v0.11.10 had no upper bound. Python 3.14 is excluded because of a Tiled dependency conflict (https://github.com/NSLS2/nslsii/pull/311, https://github.com/NSLS2/nslsii/pull/269)
+* ``nslsii.utils`` is now a package. ``from nslsii.utils import open_redis_client`` still works; ``redis_hosts`` moved to ``nslsii.utils.redis`` (https://github.com/NSLS2/nslsii/pull/312)
+
+**New Contributors**
+
+* `@josephhanrahan <https://github.com/josephhanrahan>`_ made their first contribution in https://github.com/NSLS2/nslsii/pull/266
+* `@sligara7 <https://github.com/sligara7>`_ made their first contribution in https://github.com/NSLS2/nslsii/pull/308
+
+**Full Changelog**: https://github.com/NSLS2/nslsii/compare/0.11.10...v0.12.0
+
+
+v0.11.10 (2026-08-24)
+=====================
 What's Changed
 ..............
 * ENH: Add ``--version``/``-V`` argument to ``sync-experiment`` CLI by `@mrakitin <https://github.com/mrakitin>`_ in https://github.com/NSLS2/nslsii/pull/256
@@ -15,7 +100,7 @@ What's Changed
 
 * `@jmaruland <https://github.com/jmaruland>`_ made their first contribution in https://github.com/NSLS2/nslsii/pull/249
 
-**Full Changelog**: https://github.com/NSLS2/nslsii/compare/v0.11.9...HEAD
+**Full Changelog**: https://github.com/NSLS2/nslsii/compare/v0.11.9...0.11.10
 
 
 v0.11.9 (2026-05-04)

@@ -8,7 +8,7 @@ description = "Tools for data collection and analysis at NSLS-II"
 readme = { file = "README.md", content-type = "text/markdown" }
 license = { file = "LICENSE" }
 authors = [{ name = "Brookhaven National Laboratory" }]
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.11,<3.14"
 classifiers = [
   "Development Status :: 4 - Beta",
   "License :: OSI Approved :: BSD License",
@@ -16,13 +16,12 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
-  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
   "appdirs",
   "bluesky-kafka>=0.8.0",
-  "bluesky>=1.8.1",
+  "bluesky>=1.16",
   "caproto",
   "databroker",
   "h5py",
@@ -35,8 +34,10 @@ dependencies = [
   "msgpack-numpy",
   "numpy",
   "opencv-python",
+  "opentelemetry-exporter-otlp-proto-http",
+  "opentelemetry-sdk",
   "ophyd",
-  "ophyd-async[ca]",
+  "ophyd-async[ca]>=0.22",
   "packaging",
   "pillow",
   "psutil",
@@ -52,14 +53,20 @@ dynamic = ["version"]
 [dependency-groups]
 dev = [
   "area_detector_handlers",
+  "bluesky-tiled-plugins>=2.0.11,<3",
   "attrs>=17.4.0",
-  "bluesky-tiled-plugins",
   "build",
+  "greenlet>=3.5.6,<4",
+  "hdf5plugin>=7.1.0,<8",
   "coverage",
   "doct",
   "ipython",
   "matplotlib",
   "numpydoc",
+  # 1.46.0 made get_logger()'s optional arguments keyword-only, but fastapi 0.165.1's
+  # native telemetry still passes them positionally, so the tiled test server never
+  # becomes ready. Drop this once fastapi is fixed.
+  "opentelemetry-api<1.46",
   "pims",
   "pre-commit",
   "pytest",
@@ -69,7 +76,7 @@ dev = [
   "ruff",
   "sphinx",
   "sphinx_rtd_theme",
-  "tiled[server]",
+  "tiled[server]>=0.2.18,<0.3",
 ]
 
 [project.scripts]
@@ -114,7 +121,7 @@ testpaths = ["nslsii/tests"]
 
 [tool.ruff]
 line-length = 115
-target-version = "py310"
+target-version = "py311"
 exclude = [
   ".git",
   ".pixi",
@@ -139,12 +146,19 @@ python = ">=3.11,<3.15"
 nslsii = { path = ".", editable = true }
 
 [tool.pixi.feature.dev.tasks]
-build = "python -m build"
-check = "pre-commit run --all-files"
-coverage = "coverage run -m pytest -s -v && coverage report"
-format = "ruff format --force-exclude ."
-lint = "ruff check --force-exclude ."
-test = "pytest"
+build = { cmd = "python -m build", default-environment = "dev" }
+check = { cmd = "pre-commit run --all-files", default-environment = "dev" }
+coverage = { cmd = "coverage run -m pytest -s -v && coverage report", default-environment = "dev" }
+format = { cmd = "ruff format --force-exclude .", default-environment = "dev" }
+lint = { cmd = "ruff check --force-exclude .", default-environment = "dev" }
+test = { cmd = "pytest", default-environment = "dev" }
+
+[tool.pixi.feature.dev.dependencies]
+bluesky-tiled-plugins = ">=2.0.11,<3"
+tiled-server = ">=0.2.18,<0.3"
+greenlet = ">=3.5.6,<4"
+hdf5plugin = ">=7.1.0,<8"
+
 
 [tool.pixi.feature.py311.dependencies]
 python = "3.11.*"
@@ -155,13 +169,9 @@ python = "3.12.*"
 [tool.pixi.feature.py313.dependencies]
 python = "3.13.*"
 
-[tool.pixi.feature.py314.dependencies]
-python = "3.14.*"
-
 [tool.pixi.environments]
 default = { solve-group = "default" }
 dev = { features = ["dev"], solve-group = "default" }
 py311 = ["dev", "py311"]
 py312 = ["dev", "py312"]
 py313 = ["dev", "py313"]
-py314 = ["dev", "py314"]
