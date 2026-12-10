@@ -1,4 +1,4 @@
-"""ophyd-async two-button shutters and gate valves."""
+"""ophyd-async shutters and gate valves: two-button ones, and fast shutters driven by a motor."""
 
 import asyncio
 import logging
@@ -6,7 +6,7 @@ import random
 from collections.abc import Callable
 from typing import Generic, Literal, TypeVar
 
-from bluesky.protocols import Reading, Subscribable
+from bluesky.protocols import Reading, Stoppable, Subscribable
 from ophyd_async.core import (
     DEFAULT_TIMEOUT,
     AsyncMovable,
@@ -16,12 +16,15 @@ from ophyd_async.core import (
     StandardReadable,
     StrictEnum,
     TriggerableCommand,
+    WatchableAsyncStatus,
     callback_on_mock_execute,
     callback_on_mock_put,
     derived_signal_r,
+    forward_watcher_updates,
     default_mock_class,
     set_mock_value,
     soft_signal_rw,
+    soft_signal_r_and_setter,
     wait_for_value,
 )
 from ophyd_async.core import StandardReadableFormat as Format
@@ -30,8 +33,22 @@ from ophyd_async.epics.core import (
     epics_signal_rw,
     epics_triggerable_command,
 )
+from ophyd_async.epics.motor import Motor
 
 logger = logging.getLogger(__name__)
+
+#: Values ``set()`` accepts on any shutter to open (True) or close (False) it
+ShutterValue = bool | Literal[0, 1] | Literal["Open", "Close", "Closed"]
+
+
+def _open_requested(value: object) -> bool | None:
+    """Whether ``value`` asks to open (True) or close (False) a shutter, or None if it is
+    none of the values in `ShutterValue`."""
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if value in ("Open", "Close", "Closed"):
+        return value == "Open"
+    return None
 
 
 class ShutterStatus(StrictEnum):
@@ -225,10 +242,8 @@ class Shutter(
         # Status enum members are also strs, so match them before the strings
         if isinstance(value, self._status_enum):
             return value == getattr(self._status_enum, "OPEN")
-        elif isinstance(value, int) and value in (0, 1):
-            return bool(value)
-        elif value in ("Open", "Close", "Closed"):
-            return value == "Open"
+        if (should_open := _open_requested(value)) is not None:
+            return should_open
         raise ValueError(
             f"Can't set {self.name} to {value!r}; expected True/False, 0/1, 'Open'/'Close'/'Closed', "
             f"or {self._status_enum.__name__}.OPEN/CLOSED"
@@ -343,3 +358,127 @@ class PPSShutter(Shutter):
     def __init__(self, prefix: str, name: str = "", **kwargs):
         self.interlock_ack = InterlockAcknowledge(prefix)
         super().__init__(prefix, name=name, **kwargs)
+
+
+class MotorizedFastShutter(
+    StandardReadable, Subscribable[bool], AsyncMovable[ShutterValue], Stoppable
+):
+    """Fast shutter driven by an EPICS motor record, open at one motor position and closed
+    at another.
+
+    It is set and read like `Shutter`: ``set(True)``, ``1`` or ``"Open"`` opens it, and
+    ``False``, ``0``, ``"Close"`` or ``"Closed"`` closes it, and its reading is a bool
+    named after the shutter.
+
+    Parameters
+    ----------
+    prefix : str
+        PV of the motor record, e.g. ``"XF:31ID1-OP{FS:1-Ax:Y}Mtr"``.
+    open_position : float
+        Motor position at which the shutter is open.
+    closed_position : float
+        Motor position at which the shutter is closed.
+    name : str
+        Device name.
+    tolerance : float, optional
+        How far from ``open_position`` the motor can be and the shutter still count as
+        open. By default the motor's retry deadband (``.RDBD``), within which the motor
+        record stops correcting, or its resolution if larger.
+
+    Attributes
+    ----------
+    is_open : SignalR[bool]
+        Whether the motor is at the open position. This is the shutter's reading, named
+        after the shutter, and what `subscribe_reading` follows.
+    open_position : SignalR[float]
+        Motor position at which the shutter is open, as given at creation; read as
+        configuration.
+    closed_position : SignalR[float]
+        Motor position at which the shutter is closed, as given at creation; read as
+        configuration.
+    motor : Motor
+        The motor moving the shutter.
+    """
+
+    def __init__(
+        self,
+        prefix: str,
+        open_position: float,
+        closed_position: float,
+        name: str = "",
+        *,
+        tolerance: float | None = None,
+    ):
+        if open_position == closed_position:
+            raise ValueError(
+                f"open_position and closed_position must differ, both are {open_position}"
+            )
+        if tolerance is not None and tolerance < 0:
+            raise ValueError(f"tolerance must be 0 or more, got {tolerance}")
+        self._tolerance = tolerance
+        self.motor = Motor(prefix)
+        with self.add_children_as_readables(Format.CONFIG_SIGNAL):
+            self.open_position, _ = soft_signal_r_and_setter(float, initial_value=open_position)
+            self.closed_position, _ = soft_signal_r_and_setter(float, initial_value=closed_position)
+        with self.add_children_as_readables(Format.HINTED_SIGNAL):
+            self.is_open = derived_signal_r(
+                self._is_open,
+                readback=self.motor.user_readback,
+                open_position=self.open_position,
+                deadband=self.motor.deadband,
+                resolution=self.motor.motor_resolution,
+            )
+        super().__init__(name=name)
+
+    def _is_open(
+        self, readback: float, open_position: float, deadband: float, resolution: float
+    ) -> bool:
+        tolerance = (
+            self._tolerance if self._tolerance is not None else max(deadband, abs(resolution))
+        )
+        return abs(readback - open_position) <= tolerance
+
+    @WatchableAsyncStatus.wrap
+    async def set(self, value: ShutterValue):
+        """Open or close the shutter by moving the motor, and wait until it gets there.
+
+        The motor's progress is forwarded to watchers, e.g. for a progress bar.
+
+        Parameters
+        ----------
+        value : bool | Literal[0, 1] | Literal["Open", "Close", "Closed"]
+            ``True``, ``1`` or ``"Open"`` to open; ``False``, ``0``, ``"Close"`` or
+            ``"Closed"`` to close.
+
+        Raises
+        ------
+        ValueError
+            If ``value`` is none of these.
+        """
+        should_open = _open_requested(value)
+        if should_open is None:
+            raise ValueError(
+                f"Can't set {self.name} to {value!r}; "
+                "expected True/False, 0/1 or 'Open'/'Close'/'Closed'"
+            )
+        position = self.open_position if should_open else self.closed_position
+        move = self.motor.set(await position.get_value())
+        async for update in forward_watcher_updates([move], self.name, combine=False):
+            yield update
+
+    async def stop(self, success: bool = False):
+        """Stop the motor, so pausing or aborting the RunEngine stops a move."""
+        await self.motor.stop(success=success)
+
+    def set_name(self, name: str, *, child_name_separator: str | None = None) -> None:
+        """Name the ``is_open`` reading after the shutter, as a motor's readback is."""
+        super().set_name(name, child_name_separator=child_name_separator)
+        self.is_open.set_name(self.name)
+
+    def subscribe_reading(self, function: Callable[[dict[str, Reading[bool]]], None]) -> None:
+        """Subscribe to whether the shutter is open, as read under the shutter's name."""
+        self.is_open.subscribe_reading(function)
+
+    def clear_sub(self, function: Callable[[dict[str, Reading[bool]]], None]) -> None:
+        """Remove a subscription previously passed to `subscribe_reading`."""
+        self.is_open.clear_sub(function)
