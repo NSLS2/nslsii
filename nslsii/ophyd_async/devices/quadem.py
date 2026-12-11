@@ -1,8 +1,9 @@
-"""Ophyd-async components for current standard quadEM IOCs.
+"""Ophyd-async components for quadEM IOCs.
 
-``QuadEM`` is an internal-step detector that reads scalar statistics from the
-normal ADCore plugins loaded by the quadEM IOC. ``NSLS2EM`` reads the same
-statistics from the continuously streaming NSLS-II electrometer IOC.
+``QuadEM`` reads scalar statistics from the standard ADCore plugins loaded by a
+quadEM IOC, one internal acquisition per trigger, unless it is given other
+trigger, acquire, and data logic. ``ContAcqQuadEM`` reads the same means from
+one gated block per trigger while acquisition keeps running.
 """
 
 import asyncio
@@ -10,9 +11,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated as A
 
-from bluesky.protocols import Reading
+import numpy as np
+from event_model import DataKey
 from ophyd_async.core import (
     DEFAULT_TIMEOUT,
+    Array1D,
     AsyncStatus,
     DetectorAcquireLogic,
     DetectorDataLogic,
@@ -28,10 +31,16 @@ from ophyd_async.core import (
     TriggerInfo,
     merge_gathered_dicts,
     non_zero,
-    observe_signals_value,
     set_and_wait_for_value,
+    wait_for_value,
 )
-from ophyd_async.epics.adcore import NDArrayBaseIO, NDPluginBaseIO, NDStatsIO
+from ophyd_async.epics.adcore import (
+    NDArrayBaseIO,
+    NDCBFlushOnSoftTrgMode,
+    NDCircularBuffIO,
+    NDPluginBaseIO,
+    NDStatsIO,
+)
 from ophyd_async.epics.core import (
     EpicsOptions,
     PvSuffix,
@@ -51,10 +60,11 @@ __all__ = [
     "QuadEMAcquireLogic",
     "QuadEMStatisticsDataLogic",
     "QuadEM",
-    "NSLS2EMInternalTriggerLogic",
-    "NSLS2EMAcquireLogic",
-    "NSLS2EMStatisticsDataLogic",
-    "NSLS2EM",
+    "QuadEMBlockStatsIO",
+    "QuadEMContAcqTriggerLogic",
+    "QuadEMContAcqAcquireLogic",
+    "QuadEMBlockMeansDataLogic",
+    "ContAcqQuadEM",
 ]
 
 QUADEM_TIME_SERIES_CHANNELS: Mapping[str, str] = {
@@ -95,7 +105,8 @@ class QuadEMGeometry(SupersetEnum):
 
     IOCs may expose only some of these values: quadEM releases before R9-6
     offer only ``Diamond`` and ``Square``, before R9-7 no ``Custom``, and the
-    NSLS-II electrometer IOC has no ``Custom``.
+    NSLS-II electrometer IOC has no ``Custom`` and computes ``Diamond``
+    positions for ``SquareCC``.
 
     Attributes
     ----------
@@ -332,155 +343,6 @@ class QuadEMAcquireLogic(DetectorAcquireLogic):
 
 
 @dataclass
-class NSLS2EMInternalTriggerLogic(DetectorTriggerLogic):
-    """Configure a continuously acquiring NSLS2EM for internal step triggers.
-
-    Parameters
-    ----------
-    driver : QuadEMDriverIO
-        Controller signals to configure.
-    stats : Sequence[QuadEMStatsIO]
-        Statistics plugins that must receive callbacks for each averaging window.
-
-    Notes
-    -----
-    Preparation selects the internal trigger mode and continuous acquisition,
-    enables the supplied statistics callbacks and their basic statistics
-    computation, and sets a nonzero ``livetime`` as the averaging time. It never
-    starts or stops acquisition.
-    """
-
-    driver: QuadEMDriverIO
-    stats: Sequence[QuadEMStatsIO]
-
-    def config_sigs(self) -> set[SignalR]:
-        return {
-            self.driver.acquire_mode,
-            self.driver.averaging_time,
-            self.driver.values_per_read,
-            self.driver.sample_time,
-            self.driver.num_average,
-        }
-
-    async def prepare_internal(self, num: int, livetime: float, deadtime: float) -> None:
-        if num != 1:
-            raise ValueError("NSLS2EM only supports one exposure per trigger")
-        if deadtime != 0:
-            raise ValueError("NSLS2EM does not support a nonzero deadtime")
-
-        operations = [
-            _select_internal_trigger_mode(self.driver.trigger_mode),
-            self.driver.acquire_mode.set(QuadEMAcquireMode.CONTINUOUS),
-            *(stats.enable_callbacks.set(EnableDisable.ENABLE) for stats in self.stats),
-            *(stats.compute_statistics.set(True) for stats in self.stats),
-        ]
-        if livetime > 0:
-            operations.append(self.driver.averaging_time.set(livetime))
-        await asyncio.gather(*operations)
-
-    async def default_trigger_info(self) -> TriggerInfo:
-        return TriggerInfo()
-
-
-class NSLS2EMAcquireLogic(DetectorAcquireLogic):
-    """Latch the statistics of a fresh averaging window from a streaming NSLS2EM.
-
-    Parameters
-    ----------
-    driver : QuadEMDriverIO
-        Controller whose ``Acquire`` record restarts the averaging window.
-    stats : Sequence[QuadEMStatsIO]
-        Statistics plugins whose means are latched for each trigger.
-
-    Attributes
-    ----------
-    readings : dict[str, Reading] or None
-        Means of ``stats`` latched when the last trigger completed. ``None``
-        from staging, unstaging, or the start of a trigger until a trigger
-        completes.
-
-    Notes
-    -----
-    The IOC must already be acquiring; this logic never starts or stops it.
-    When the NSLS-II electrometer driver stops, it stops reading the stream
-    without flushing it, so a restart first reads samples buffered while stopped.
-
-    Each trigger writes ``Acquire`` again, which makes the quadEM driver flush
-    its ring buffer and restart the averaging window. The driver numbers each
-    block of samples with its ``ArrayCounter``, and each statistics plugin
-    reports the number of the last block it processed. A block was created
-    after the flush if its number is above the lowest driver counter seen
-    since the flush, which follows a counter reset, and at most the latest
-    one, which rejects numbers left over from before a reset. The trigger
-    completes when every plugin reports the same such block, and latches the
-    means of that block. It fails after the averaging time plus
-    ``DEFAULT_TIMEOUT``, for example when the electrometer stream is stopped.
-    """
-
-    def __init__(self, driver: QuadEMDriverIO, stats: Sequence[QuadEMStatsIO]) -> None:
-        self.driver = driver
-        self.stats = stats
-        self.readings: dict[str, Reading] | None = None
-        self._restart_counter: int | None = None
-
-    async def start_acquiring(self) -> None:
-        self.readings = None
-        if not await self.driver.acquire.get_value():
-            raise RuntimeError(
-                f"{self.driver.acquire.source} is not acquiring; "
-                "NSLS2EM requires the IOC to stream continuously"
-            )
-        await self.driver.acquire.set(True)
-        self._restart_counter = await self.driver.array_counter.get_value()
-
-    async def wait_for_idle(self) -> None:
-        if self._restart_counter is None:
-            return
-        timeout = await self.driver.averaging_time.get_value() + DEFAULT_TIMEOUT
-        try:
-            async with asyncio.timeout(timeout):
-                self.readings = await self._latch_fresh_block(self._restart_counter)
-        except TimeoutError as exc:
-            raise TimeoutError(
-                f"{self.driver.name}: the statistics plugins reported no common block created "
-                f"after the averaging window restart within {timeout:g} s"
-            ) from exc
-
-    async def ensure_stopped(self) -> None:
-        """Leave the IOC acquiring and clear the latched readings."""
-        self.readings = None
-
-    async def read_means(self) -> dict[str, Reading]:
-        """Read the current means of ``stats``."""
-        return await merge_gathered_dicts(stats.mean_value.read(cached=False) for stats in self.stats)
-
-    async def _latch_fresh_block(self, restart_counter: int) -> dict[str, Reading]:
-        lowest_counter = latest_counter = restart_counter
-        block_ids: dict[str, int] = {}
-        async for signal, value in observe_signals_value(
-            self.driver.array_counter, *(stats.unique_id for stats in self.stats)
-        ):
-            if signal is self.driver.array_counter:
-                lowest_counter = min(lowest_counter, value)
-                latest_counter = value
-            else:
-                block_ids[signal.name] = value
-            if len(block_ids) < len(self.stats) or len(set(block_ids.values())) != 1:
-                continue
-            block_id = next(iter(block_ids.values()))
-            if not lowest_counter < block_id <= latest_counter:
-                continue
-            readings = await self.read_means()
-            # A plugin that moved to a newer block during the read mixed two blocks.
-            block_ids_after = await asyncio.gather(
-                *(stats.unique_id.get_value(cached=False) for stats in self.stats)
-            )
-            if all(block_id_after == block_id for block_id_after in block_ids_after):
-                return readings
-        raise AssertionError("observe_signals_value ended without a timeout")
-
-
-@dataclass
 class _QuadEMSignalsDataProvider(ReadableDataProvider):
     """Read all selected scalar statistics concurrently."""
 
@@ -519,85 +381,68 @@ class QuadEMStatisticsDataLogic(DetectorDataLogic):
         return [signal.name for signal in self.hinted_signals]
 
 
-@dataclass
-class _NSLS2EMLatchedDataProvider(ReadableDataProvider):
-    """Return the means latched by the last trigger, or the current means."""
-
-    acquire_logic: NSLS2EMAcquireLogic
-
-    async def make_datakeys(self):
-        return await merge_gathered_dicts(stats.mean_value.describe() for stats in self.acquire_logic.stats)
-
-    async def make_readings(self):
-        if self.acquire_logic.readings is None:
-            return await self.acquire_logic.read_means()
-        return self.acquire_logic.readings
-
-
-@dataclass
-class NSLS2EMStatisticsDataLogic(DetectorDataLogic):
-    """Expose the NSLS2EM statistics latched by each trigger as one scalar event.
-
-    Parameters
-    ----------
-    acquire_logic : NSLS2EMAcquireLogic
-        Acquisition logic that latches the means of its statistics plugins.
-    hinted_signals : Sequence[SignalR]
-        Means advertised as Bluesky hinted fields.
-
-    Notes
-    -----
-    Events contain the means latched when the last trigger completed. Until a
-    trigger completes after staging, or after a trigger that failed, ``read``
-    returns the current means.
-    """
-
-    acquire_logic: NSLS2EMAcquireLogic
-    hinted_signals: Sequence[SignalR]
-
-    async def prepare_single(self, datakey_name: str) -> ReadableDataProvider:
-        return _NSLS2EMLatchedDataProvider(self.acquire_logic)
-
-    def get_hinted_fields(self, datakey_name: str) -> Sequence[str]:
-        return [signal.name for signal in self.hinted_signals]
-
-
 class QuadEM(StandardDetector):
-    """Internal-step QuadEM detector with configurable event signals.
+    """QuadEM detector with configurable trigger, acquire, and data logic.
 
     Parameters
     ----------
+    driver : QuadEMDriverIO
+        Controller IO.
     prefix : str
-        PV prefix of the quadEM controller and its standard statistics plugins.
+        PV prefix of the standard statistics plugins, normally the controller
+        prefix.
+    trigger_logic : DetectorTriggerLogic, optional
+        Logic that prepares the IOC for each trigger.
+    acquire_logic : DetectorAcquireLogic, optional
+        Logic that runs each acquisition.
+    data_logic : DetectorDataLogic, optional
+        Logic that reads the data of each acquisition. The three logics must
+        agree on where the data is captured, so pass all of them or none. With
+        none, each trigger runs one internal acquisition and reads the
+        standard statistics plugins (``QuadEMInternalTriggerLogic``,
+        ``QuadEMAcquireLogic``, ``QuadEMStatisticsDataLogic``).
+        ``ContAcqQuadEM`` passes the logics for gated capture while
+        acquisition keeps running.
     plugins : Mapping[str, NDPluginBaseIO], optional
         Traditional ADCore plugins keyed by the child attribute name to expose
         on this detector. Construct each plugin with its own PV prefix. Plugins
         are connected but are not automatically scan data or flyer providers.
         For the standard quadEM time-series layout, use ``NDTimeSeriesIO``
         with ``QUADEM_TIME_SERIES_CHANNELS``.
-    with_calibration_controls : bool, optional
-        Attach model-specific calibration and ADC-offset controls to
-        ``driver``. Leave disabled for ordinary IOCs that lack those records.
     name : str, optional
         Ophyd device name.
 
+    Raises
+    ------
+    ValueError
+        If only some of the three logics are given.
+
     Notes
     -----
-    The IOC must provide ``WaitForPlugins`` and eleven standard ``NDStats``
-    plugins: four currents, sum X/Y/all, difference X/Y, and position X/Y.
-    This is an internal single-acquisition step detector, not a flyer. It
-    always emits all eleven means and hints the four current means.
+    The IOC must provide eleven standard ``NDStats`` plugins: four currents,
+    sum X/Y/all, difference X/Y, and position X/Y. The default logic also
+    needs ``WaitForPlugins``. It makes an internal single-acquisition step
+    detector, not a flyer, which always emits all eleven means and hints the
+    four current means.
+
+    On the NSLS-II electrometer IOC (``nsls2em-ioc``), the default logic works
+    only with a driver that keeps reading the electrometer's data stream while
+    acquisition is stopped; older drivers return samples buffered while
+    stopped as the first data of the next acquisition.
     """
 
     def __init__(
         self,
+        driver: QuadEMDriverIO,
         prefix: str,
         *,
+        trigger_logic: DetectorTriggerLogic | None = None,
+        acquire_logic: DetectorAcquireLogic | None = None,
+        data_logic: DetectorDataLogic | None = None,
         plugins: Mapping[str, NDPluginBaseIO] | None = None,
-        with_calibration_controls: bool = False,
         name: str = "",
     ) -> None:
-        self.driver = QuadEMDriverIO(prefix, with_calibration_controls=with_calibration_controls)
+        self.driver = driver
         self.current = DeviceVector({i: QuadEMStatsIO(f"{prefix}Current{i}:") for i in range(1, 5)})
         self.sum_x = QuadEMStatsIO(f"{prefix}SumX:")
         self.sum_y = QuadEMStatsIO(f"{prefix}SumY:")
@@ -610,72 +455,332 @@ class QuadEM(StandardDetector):
             for plugin_name, plugin in plugins.items():
                 setattr(self, plugin_name, plugin)
 
-        stats = (
-            *self.current.values(),
-            self.sum_x,
-            self.sum_y,
-            self.sum_all,
-            self.diff_x,
-            self.diff_y,
-            self.pos_x,
-            self.pos_y,
-        )
-        hinted_signals = tuple(self.current[index].mean_value for index in self.current)
-        self.add_detector_logics(*self._create_logics(stats, hinted_signals))
+        if trigger_logic is None and acquire_logic is None and data_logic is None:
+            stats = (
+                *self.current.values(),
+                self.sum_x,
+                self.sum_y,
+                self.sum_all,
+                self.diff_x,
+                self.diff_y,
+                self.pos_x,
+                self.pos_y,
+            )
+            primary_signals = tuple(stats_plugin.mean_value for stats_plugin in stats)
+            hinted_signals = tuple(self.current[index].mean_value for index in self.current)
+            trigger_logic = QuadEMInternalTriggerLogic(driver, stats)
+            acquire_logic = QuadEMAcquireLogic(driver)
+            data_logic = QuadEMStatisticsDataLogic(driver, primary_signals, hinted_signals)
+        elif trigger_logic is None or acquire_logic is None or data_logic is None:
+            raise ValueError("Pass trigger_logic, acquire_logic, and data_logic together, or none of them")
+        self.add_detector_logics(trigger_logic, acquire_logic, data_logic)
         super().__init__(name=name)
 
-    def _create_logics(
-        self, stats: Sequence[QuadEMStatsIO], hinted_signals: Sequence[SignalR]
-    ) -> tuple[DetectorTriggerLogic, DetectorAcquireLogic, DetectorDataLogic]:
-        primary_signals = tuple(stats_plugin.mean_value for stats_plugin in stats)
-        return (
-            QuadEMInternalTriggerLogic(self.driver, stats),
-            QuadEMAcquireLogic(self.driver),
-            QuadEMStatisticsDataLogic(self.driver, primary_signals, hinted_signals),
-        )
+
+#: Fields of a quadEM all-channels block, in array order.
+_BLOCK_CHANNELS = (
+    "current_1",
+    "current_2",
+    "current_3",
+    "current_4",
+    "sum_x",
+    "sum_y",
+    "sum_all",
+    "diff_x",
+    "diff_y",
+    "pos_x",
+    "pos_y",
+)
+
+#: NDArray address of the all-channels block in quadEM drivers.
+_ALL_CHANNELS_ADDRESS = 11
 
 
-class NSLS2EM(QuadEM):
-    """Internal-step detector for the NSLS-II electrometer IOC (``nsls2em-ioc``).
+class QuadEMBlockStatsIO(NDStatsIO):
+    """``NDStats`` plugin reading gated all-channels blocks of a quadEM driver.
 
     Parameters
     ----------
     prefix : str
-        PV prefix of the electrometer, such as ``"XF:31ID1-BI{EM:1}"``.
-    plugins : Mapping[str, NDPluginBaseIO], optional
-        Additional ADCore plugins keyed by child attribute name, as for
-        ``QuadEM``; for example ``QuadEMStatsIO(f"{prefix}EVR:")`` for the
-        statistics of the hardware timestamps.
+        PV prefix of the plugin, such as ``"PREFIX:CBStats1:"``.
     name : str, optional
         Ophyd device name.
 
     Notes
     -----
-    Events and hints are those of ``QuadEM``. Unlike ``QuadEM``, the IOC
-    must already stream continuously (``Acquire`` and the electrometer stream
-    ``SRun-Sp`` both running, as its ``Autostart`` sets them), and the detector
-    never stops it: each trigger restarts the continuous averaging window and
-    waits for statistics computed after the trigger, which each event then
-    reports even if newer blocks arrive before it is read. See
-    ``NSLS2EMAcquireLogic``. The IOC driver computes only the ``Diamond`` and
-    ``Square`` geometries; ``SquareCC`` computes ``Diamond`` positions.
+    A block has one column per channel, so ``ProfileAverageX`` holds the mean
+    of each channel over the block. ADCore computes it only while both
+    ``ComputeCentroid`` and ``ComputeProfiles`` are on.
+    """
+
+    profile_average_x: A[SignalR[Array1D[np.float64]], PvSuffix("ProfileAverageX_RBV")]
+
+
+@dataclass
+class QuadEMContAcqTriggerLogic(DetectorTriggerLogic):
+    """Prepare gated capture of a continuously acquiring quadEM.
+
+    Parameters
+    ----------
+    driver : QuadEMDriverIO
+        Controller, which must already acquire continuously.
+    cb : NDCircularBuffIO
+        Circular buffer gating the all-channels block.
+    cb_stats : QuadEMBlockStatsIO
+        Statistics plugin reading the circular buffer.
+
+    Notes
+    -----
+    Preparation never changes the driver. It raises unless the IOC acquires in
+    ``Continuous`` mode and, for a nonzero ``livetime``, unless the averaging
+    time equals it. It sets the circular buffer to pass one block per trigger
+    and enables the profile statistics.
+    """
+
+    driver: QuadEMDriverIO
+    cb: NDCircularBuffIO
+    cb_stats: QuadEMBlockStatsIO
+
+    def config_sigs(self) -> set[SignalR]:
+        return {
+            self.driver.averaging_time,
+            self.driver.values_per_read,
+            self.driver.sample_time,
+            self.driver.num_average,
+        }
+
+    async def prepare_internal(self, num: int, livetime: float, deadtime: float) -> None:
+        if num != 1:
+            raise ValueError("QuadEM only supports one exposure per trigger")
+        if deadtime != 0:
+            raise ValueError("QuadEM does not support a nonzero deadtime")
+        acquire_mode, acquiring, averaging_time = await asyncio.gather(
+            self.driver.acquire_mode.get_value(),
+            self.driver.acquire.get_value(),
+            self.driver.averaging_time.get_value(),
+        )
+        if acquire_mode != QuadEMAcquireMode.CONTINUOUS or not acquiring:
+            raise RuntimeError(
+                f"{self.driver.name} must acquire in {QuadEMAcquireMode.CONTINUOUS.value} mode; "
+                "gated capture does not start or change acquisition"
+            )
+        if livetime and livetime != averaging_time:
+            raise ValueError(
+                f"{self.driver.averaging_time.name} is {averaging_time} s, but a livetime of "
+                f"{livetime} s was requested; gated capture does not change the averaging time"
+            )
+        await asyncio.gather(
+            self.cb.post_count.set(1),
+            self.cb_stats.enable_callbacks.set(EnableDisable.ENABLE),
+            self.cb_stats.compute_centroid.set(True),
+            self.cb_stats.compute_profiles.set(True),
+        )
+
+    async def default_trigger_info(self) -> TriggerInfo:
+        return TriggerInfo()
+
+
+class QuadEMContAcqAcquireLogic(DetectorAcquireLogic):
+    """Pass one complete block per trigger through the circular buffer.
+
+    Parameters
+    ----------
+    driver : QuadEMDriverIO
+        Continuously acquiring controller.
+    cb : NDCircularBuffIO
+        Circular buffer gating the all-channels block.
+    cb_stats : QuadEMBlockStatsIO
+        Statistics plugin reading the circular buffer.
+    all_channels_address : int, optional
+        NDArray address of the driver's all-channels block: 11 for quadEM
+        drivers, 14 for the NSLS-II electrometer IOC (``nsls2em-ioc``).
+
+    Notes
+    -----
+    Modeled on ophyd-async's ``ADContAcqAcquireLogic``. Staging checks that the
+    circular buffer reads the driver's all-channels block and that
+    ``cb_stats`` reads the circular buffer, then starts the buffer capturing.
+    Each trigger lets the block in progress pass the buffer, because it
+    started before the trigger, opens the gate for the next block, and
+    completes when ``cb_stats`` has processed that block. ADCore publishes the
+    profiles before the plugin's array counter, so the profile then holds that
+    block, and it keeps it until the next trigger. Unstaging stops the buffer
+    capturing. Acquisition and the live plugins are never touched.
+    """
+
+    def __init__(
+        self,
+        driver: QuadEMDriverIO,
+        cb: NDCircularBuffIO,
+        cb_stats: QuadEMBlockStatsIO,
+        all_channels_address: int = _ALL_CHANNELS_ADDRESS,
+    ) -> None:
+        self.driver = driver
+        self.cb = cb
+        self.cb_stats = cb_stats
+        self.all_channels_address = all_channels_address
+        self.processed_blocks: int | None = None
+
+    async def ensure_ready(self) -> None:
+        driver_port, cb_input, cb_port, cb_stats_input = await asyncio.gather(
+            self.driver.port_name.get_value(),
+            asyncio.gather(self.cb.nd_array_port.get_value(), self.cb.nd_array_address.get_value()),
+            self.cb.port_name.get_value(),
+            self.cb_stats.nd_array_port.get_value(),
+        )
+        if tuple(cb_input) != (driver_port, self.all_channels_address):
+            raise RuntimeError(
+                f"{self.cb.name} reads port {cb_input[0]!r} address {cb_input[1]}, but must read "
+                f"the all-channels block, port {driver_port!r} address {self.all_channels_address}"
+            )
+        if cb_stats_input != cb_port:
+            raise RuntimeError(
+                f"{self.cb_stats.name} reads port {cb_stats_input!r}, but must read "
+                f"the circular buffer port {cb_port!r}"
+            )
+        await self.ensure_stopped()
+        await asyncio.gather(
+            self.cb.enable_callbacks.set(EnableDisable.ENABLE),
+            self.cb.pre_count.set(0),
+            # 0 lets the buffer accept triggers until capturing stops
+            self.cb.preset_trigger_count.set(0),
+            self.cb.flush_on_soft_trg.set(NDCBFlushOnSoftTrgMode.ON_NEW_IMAGE),
+        )
+        await set_and_wait_for_value(self.cb.capture, True, wait_for_set_completion=False)
+
+    async def start_acquiring(self) -> None:
+        averaging_time, arrived_blocks, processed_blocks = await asyncio.gather(
+            self.driver.averaging_time.get_value(),
+            self.cb.array_counter.get_value(cached=False),
+            self.cb_stats.array_counter.get_value(cached=False),
+        )
+        # The next block to arrive started before this trigger, so let it pass.
+        await wait_for_value(
+            self.cb.array_counter,
+            lambda count: count > arrived_blocks,
+            timeout=averaging_time + DEFAULT_TIMEOUT,
+        )
+        self.processed_blocks = processed_blocks
+        await self.cb.trigger_.set(True)
+
+    async def wait_for_idle(self) -> None:
+        if self.processed_blocks is None:
+            return
+        processed_blocks = self.processed_blocks
+        timeout = await self.driver.averaging_time.get_value() + DEFAULT_TIMEOUT
+        await asyncio.gather(
+            wait_for_value(self.cb.trigger_, False, timeout=timeout),
+            wait_for_value(self.cb_stats.array_counter, lambda count: count > processed_blocks, timeout=timeout),
+        )
+
+    async def ensure_stopped(self) -> None:
+        await stop_busy_record(self.cb.capture)
+
+
+@dataclass
+class _QuadEMBlockMeansProvider(ReadableDataProvider):
+    """Split the per-channel means of one block into scalar readings."""
+
+    profile: SignalR[Array1D[np.float64]]
+    datakey_name: str
+
+    async def make_datakeys(self):
+        return {
+            f"{self.datakey_name}-{channel}": DataKey(
+                dtype="number", shape=[], dtype_numpy="<f8", source=f"{self.profile.source}[{index}]"
+            )
+            for index, channel in enumerate(_BLOCK_CHANNELS)
+        }
+
+    async def make_readings(self):
+        reading = (await self.profile.read(cached=False))[self.profile.name]
+        return {
+            f"{self.datakey_name}-{channel}": {**reading, "value": float(reading["value"][index])}
+            for index, channel in enumerate(_BLOCK_CHANNELS)
+        }
+
+
+@dataclass
+class QuadEMBlockMeansDataLogic(DetectorDataLogic):
+    """Expose the per-channel means of the last gated block as one event.
+
+    Parameters
+    ----------
+    cb_stats : QuadEMBlockStatsIO
+        Statistics plugin whose ``ProfileAverageX`` holds the means.
+
+    Notes
+    -----
+    Events contain ``<name>-current_1`` through ``<name>-current_4``,
+    ``-sum_x``, ``-sum_y``, ``-sum_all``, ``-diff_x``, ``-diff_y``, ``-pos_x``,
+    and ``-pos_y``. The four currents are hinted.
+    """
+
+    cb_stats: QuadEMBlockStatsIO
+
+    async def prepare_single(self, datakey_name: str) -> ReadableDataProvider:
+        return _QuadEMBlockMeansProvider(self.cb_stats.profile_average_x, datakey_name)
+
+    def get_hinted_fields(self, datakey_name: str) -> Sequence[str]:
+        return [f"{datakey_name}-current_{index}" for index in range(1, 5)]
+
+
+class ContAcqQuadEM(QuadEM):
+    """QuadEM that reads one gated block per trigger while acquisition keeps running.
+
+    Parameters
+    ----------
+    prefix : str
+        PV prefix of the controller and its plugins, such as
+        ``"XF:09IDC-BI{BPM:1}"``.
+    cb_suffix : str, optional
+        Suffix of the circular buffer plugin that gates the all-channels block.
+    cb_stats_suffix : str, optional
+        Suffix of the statistics plugin that reads the circular buffer.
+    all_channels_address : int, optional
+        NDArray address of the driver's all-channels block: 11 for quadEM
+        drivers, 14 for the NSLS-II electrometer IOC (``nsls2em-ioc``).
+    with_calibration_controls : bool, optional
+        Attach model-specific calibration controls to ``driver``, as for
+        ``QuadEMDriverIO``.
+    plugins : Mapping[str, NDPluginBaseIO], optional
+        Additional ADCore plugins keyed by child attribute name, as for
+        ``QuadEM``. ``cb`` and ``cb_stats`` name the capture plugins.
+    name : str, optional
+        Ophyd device name.
+
+    Notes
+    -----
+    The IOC must acquire continuously and load a circular buffer (``CB1:``)
+    on the all-channels block and a statistics plugin (``CBStats1:``)
+    reading it, as the ``nsls2.ioc_deploy`` ``tetramm`` and ``nsls2em`` roles
+    do. Each trigger passes the next complete block through the circular
+    buffer and reads the mean of every channel of that block, so acquisition,
+    the live plugins, and their displays keep running. Events contain the same
+    eleven means as ``QuadEM`` under channel names (see
+    ``QuadEMBlockMeansDataLogic``).
     """
 
     def __init__(
         self,
         prefix: str,
         *,
+        cb_suffix: str = "CB1:",
+        cb_stats_suffix: str = "CBStats1:",
+        all_channels_address: int = _ALL_CHANNELS_ADDRESS,
+        with_calibration_controls: bool = False,
         plugins: Mapping[str, NDPluginBaseIO] | None = None,
         name: str = "",
     ) -> None:
-        super().__init__(prefix, plugins=plugins, name=name)
-
-    def _create_logics(
-        self, stats: Sequence[QuadEMStatsIO], hinted_signals: Sequence[SignalR]
-    ) -> tuple[DetectorTriggerLogic, DetectorAcquireLogic, DetectorDataLogic]:
-        acquire_logic = NSLS2EMAcquireLogic(self.driver, stats)
-        return (
-            NSLS2EMInternalTriggerLogic(self.driver, stats),
-            acquire_logic,
-            NSLS2EMStatisticsDataLogic(acquire_logic, hinted_signals),
+        driver = QuadEMDriverIO(prefix, with_calibration_controls=with_calibration_controls)
+        self.cb = NDCircularBuffIO(f"{prefix}{cb_suffix}")
+        self.cb_stats = QuadEMBlockStatsIO(f"{prefix}{cb_stats_suffix}")
+        super().__init__(
+            driver,
+            prefix,
+            trigger_logic=QuadEMContAcqTriggerLogic(driver, self.cb, self.cb_stats),
+            acquire_logic=QuadEMContAcqAcquireLogic(driver, self.cb, self.cb_stats, all_channels_address),
+            data_logic=QuadEMBlockMeansDataLogic(self.cb_stats),
+            plugins=plugins,
+            name=name,
         )

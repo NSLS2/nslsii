@@ -1,6 +1,7 @@
 import asyncio
 from unittest.mock import call
 
+import numpy as np
 from bluesky import RunEngine
 import bluesky.plans as bp
 from bluesky_tiled_plugins import TiledWriter
@@ -23,16 +24,21 @@ from tiled.server import SimpleTiledServer
 
 
 from nslsii.ophyd_async.devices import (
+    ContAcqQuadEM,
     NDTimeSeriesIO,
     NDTimeSeriesNIO,
-    NSLS2EM,
     QUADEM_TIME_SERIES_CHANNELS,
     QuadEM,
+    QuadEMAcquireLogic,
     QuadEMAcquireMode,
     QuadEMDriverIO,
     QuadEMStatsIO,
 )
 from nslsii.ophyd_async.devices.quadem import _select_internal_trigger_mode
+
+
+def _quadem(name: str = "qem", **kwargs) -> QuadEM:
+    return QuadEM(QuadEMDriverIO("TEST:QEM:"), "TEST:QEM:", name=name, **kwargs)
 
 
 def _primary_stats(device: QuadEM) -> tuple[QuadEMStatsIO, ...]:
@@ -77,26 +83,24 @@ async def _assert_pending(status) -> None:
     assert not done
 
 
-def _process_block(stats_plugins, block_id: int) -> None:
-    """Simulate statistics plugins processing the driver's block ``block_id``."""
-    for stats_plugin in stats_plugins:
-        set_mock_value(stats_plugin.mean_value, float(block_id))
-        set_mock_value(stats_plugin.unique_id, block_id)
-
-
-async def _start_nsls2em_trigger(device: NSLS2EM):
-    """Trigger a staged NSLS2EM and return once it waits for a fresh block."""
-    restarted = asyncio.Event()
-    with callback_on_mock_put(device.driver.acquire, lambda value: restarted.set()):
-        status = device.trigger()
-        await asyncio.wait_for(restarted.wait(), timeout=1)
-    await _assert_pending(status)
-    return status
+async def _connect_cont_acq(all_channels_address: int = 11) -> ContAcqQuadEM:
+    """Mock an IOC that acquires continuously with its capture path wired."""
+    device = ContAcqQuadEM("TEST:EM:", all_channels_address=all_channels_address, name="em")
+    await device.connect(mock=True)
+    set_mock_value(device.driver.port_name, "EM")
+    set_mock_value(device.driver.acquire, True)
+    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.CONTINUOUS)
+    set_mock_value(device.driver.averaging_time, 0.1)
+    set_mock_value(device.cb.nd_array_port, "EM")
+    set_mock_value(device.cb.nd_array_address, all_channels_address)
+    set_mock_value(device.cb.port_name, "EM_CB1")
+    set_mock_value(device.cb_stats.nd_array_port, "EM_CB1")
+    return device
 
 
 @pytest.mark.asyncio
 async def test_quadem_topology_reuses_adcore_plugins() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     await device.connect(mock=True)
 
     assert isinstance(device.driver, QuadEMDriverIO)
@@ -111,7 +115,7 @@ async def test_quadem_topology_reuses_adcore_plugins() -> None:
 
 @pytest.mark.asyncio
 async def test_quadem_reads_scalar_statistics_from_standard_detector() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     await device.connect(mock=True)
     stats = _primary_stats(device)
     expected_values = {stats_plugin.mean_value.name: float(index) for index, stats_plugin in enumerate(stats)}
@@ -141,7 +145,7 @@ async def test_quadem_reads_scalar_statistics_from_standard_detector() -> None:
 
 @pytest.mark.asyncio
 async def test_quadem_preparation_and_lifecycle() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     await device.connect(mock=True)
     stats = _primary_stats(device)
     for stats_plugin in stats:
@@ -176,7 +180,7 @@ async def test_quadem_preparation_and_lifecycle() -> None:
 
 @pytest.mark.asyncio
 async def test_quadem_trigger_waits_for_acquire_to_clear() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     await device.connect(mock=True)
     await device.stage()
 
@@ -205,7 +209,7 @@ async def test_quadem_trigger_waits_for_acquire_to_clear() -> None:
 @pytest.mark.asyncio
 async def test_quadem_trigger_fails_when_acquisition_never_finishes(monkeypatch) -> None:
     monkeypatch.setattr("nslsii.ophyd_async.devices.quadem.DEFAULT_TIMEOUT", 0.1)
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     await device.connect(mock=True)
     set_mock_value(device.driver.averaging_time, 0.05)
     await device.stage()
@@ -220,12 +224,11 @@ async def test_quadem_trigger_fails_when_acquisition_never_finishes(monkeypatch)
         set_mock_put_proceeds(device.driver.acquire, True)
 
 
-
 @pytest.mark.asyncio
 async def test_quadem_attaches_time_series_plugin() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     time_series = NDTimeSeriesIO("TEST:QEM:TS:", channels=QUADEM_TIME_SERIES_CHANNELS)
-    with_time_series = QuadEM("TEST:QEM:", plugins={"time_series": time_series}, name="qem_ts")
+    with_time_series = _quadem("qem_ts", plugins={"time_series": time_series})
     await device.connect(mock=True)
     await with_time_series.connect(mock=True)
 
@@ -248,8 +251,10 @@ async def test_quadem_attaches_time_series_plugin() -> None:
 
 @pytest.mark.asyncio
 async def test_quadem_calibration_controls_are_opt_in() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
-    with_calibration = QuadEM("TEST:QEM:", with_calibration_controls=True, name="qem_calibration")
+    device = _quadem()
+    with_calibration = QuadEM(
+        QuadEMDriverIO("TEST:QEM:", with_calibration_controls=True), "TEST:QEM:", name="qem_calibration"
+    )
     await device.connect(mock=True)
     await with_calibration.connect(mock=True)
 
@@ -265,7 +270,7 @@ async def test_quadem_calibration_controls_are_opt_in() -> None:
 
 
 def test_quadem_writes_scalar_statistics_to_tiled() -> None:
-    device = QuadEM("TEST:QEM:", name="qem")
+    device = _quadem()
     asyncio.run(device.connect(mock=True))
     stats = _primary_stats(device)
     for expected, stats_plugin in enumerate(stats, start=1):
@@ -287,140 +292,6 @@ def test_quadem_writes_scalar_statistics_to_tiled() -> None:
             assert primary[stats_plugin.mean_value.name].read().item() == float(expected)
 
 
-@pytest.mark.asyncio
-async def test_nsls2em_prepares_continuous_acquisition_and_leaves_ioc_streaming() -> None:
-    device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
-    set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.SINGLE)
-
-    await device.stage()
-    await device.prepare(TriggerInfo(livetime=0.25))
-    assert await device.driver.acquire_mode.get_value() == QuadEMAcquireMode.CONTINUOUS
-    assert await device.driver.averaging_time.get_value() == 0.25
-    for stats_plugin in _primary_stats(device):
-        assert await stats_plugin.enable_callbacks.get_value() == EnableDisable.ENABLE
-        assert await stats_plugin.compute_statistics.get_value() is True
-    await device.unstage()
-
-    assert await device.driver.acquire.get_value() is True
-    assert get_mock_put(device.driver.acquire).await_args_list == []
-
-
-@pytest.mark.asyncio
-async def test_nsls2em_trigger_waits_for_statistics_created_after_restart() -> None:
-    device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
-    stats = _primary_stats(device)
-    set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.array_counter, 6)
-    _process_block(stats, 6)
-    restarted = asyncio.Event()
-
-    def create_block_during_restart(value: bool) -> None:
-        # This block was created before the restart completed, so it is stale.
-        set_mock_value(device.driver.array_counter, 7)
-        _process_block(stats, 7)
-        restarted.set()
-
-    await device.stage()
-    with callback_on_mock_put(device.driver.acquire, create_block_during_restart):
-        status = device.trigger()
-        await asyncio.wait_for(restarted.wait(), timeout=1)
-    assert get_mock_put(device.driver.acquire).await_args_list == [call(True)]
-    await _assert_pending(status)
-
-    set_mock_value(device.driver.array_counter, 8)
-    _process_block(stats[:-1], 8)
-    await _assert_pending(status)
-
-    _process_block(stats[-1:], 8)
-    await asyncio.wait_for(status, timeout=1)
-    assert status.success
-
-
-@pytest.mark.asyncio
-async def test_nsls2em_events_report_one_block_latched_by_the_trigger() -> None:
-    device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
-    stats = _primary_stats(device)
-    set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.array_counter, 6)
-    _process_block(stats, 6)
-    await device.stage()
-    status = await _start_nsls2em_trigger(device)
-
-    # Half of the plugins are a block ahead, so no block is complete yet.
-    set_mock_value(device.driver.array_counter, 7)
-    _process_block(stats, 7)
-    set_mock_value(device.driver.array_counter, 8)
-    _process_block(stats[:5], 8)
-    await _assert_pending(status)
-
-    _process_block(stats[5:], 8)
-    await asyncio.wait_for(status, timeout=1)
-    # The IOC streams on before Bluesky reads the event.
-    set_mock_value(device.driver.array_counter, 9)
-    _process_block(stats, 9)
-
-    readings = await device.read()
-    assert {name: reading["value"] for name, reading in readings.items()} == {
-        stats_plugin.mean_value.name: 8.0 for stats_plugin in stats
-    }
-
-
-@pytest.mark.asyncio
-async def test_nsls2em_trigger_rejects_blocks_from_before_a_counter_reset() -> None:
-    device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
-    stats = _primary_stats(device)
-    set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.array_counter, 1000)
-    _process_block(stats, 1000)
-    # The driver counter is reset; the plugins still report block 1000.
-    set_mock_value(device.driver.array_counter, 0)
-    await device.stage()
-    status = await _start_nsls2em_trigger(device)
-
-    set_mock_value(device.driver.array_counter, 1)
-    _process_block(stats, 1)
-    await asyncio.wait_for(status, timeout=1)
-
-    readings = await device.read()
-    assert {reading["value"] for reading in readings.values()} == {1.0}
-
-
-@pytest.mark.asyncio
-async def test_nsls2em_trigger_accepts_blocks_after_a_counter_reset_during_the_wait() -> None:
-    device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
-    stats = _primary_stats(device)
-    set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.array_counter, 1000)
-    _process_block(stats, 1000)
-    await device.stage()
-    status = await _start_nsls2em_trigger(device)
-
-    set_mock_value(device.driver.array_counter, 0)
-    set_mock_value(device.driver.array_counter, 1)
-    _process_block(stats, 1)
-    await asyncio.wait_for(status, timeout=1)
-
-    readings = await device.read()
-    assert {reading["value"] for reading in readings.values()} == {1.0}
-
-@pytest.mark.asyncio
-async def test_nsls2em_trigger_does_not_start_stopped_ioc() -> None:
-    device = NSLS2EM("TEST:EM:", name="em")
-    await device.connect(mock=True)
-    set_mock_value(device.driver.acquire, False)
-
-    await device.stage()
-    with pytest.raises(RuntimeError, match="not acquiring"):
-        await device.trigger()
-    assert get_mock_put(device.driver.acquire).await_args_list == []
-
-
 class _TriggerMenu(StrictEnum):
     FREE_RUN = "Free run"
     EXT_BULB = "Ext. bulb"
@@ -433,3 +304,96 @@ async def test_internal_trigger_mode_is_the_first_menu_choice() -> None:
     await _select_internal_trigger_mode(trigger_mode)
 
     assert await trigger_mode.get_value() == _TriggerMenu.FREE_RUN
+
+
+def test_quadem_takes_its_logics_all_together_or_not_at_all() -> None:
+    driver = QuadEMDriverIO("TEST:QEM:")
+    with pytest.raises(ValueError, match="together"):
+        QuadEM(driver, "TEST:QEM:", acquire_logic=QuadEMAcquireLogic(driver), name="qem")
+
+
+@pytest.mark.asyncio
+async def test_cont_acq_requires_continuous_acquisition_and_matching_averaging_time() -> None:
+    device = await _connect_cont_acq()
+
+    set_mock_value(device.driver.acquire, False)
+    with pytest.raises(RuntimeError, match="Continuous"):
+        await device.prepare(TriggerInfo())
+    set_mock_value(device.driver.acquire, True)
+    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.SINGLE)
+    with pytest.raises(RuntimeError, match="Continuous"):
+        await device.prepare(TriggerInfo())
+    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.CONTINUOUS)
+    with pytest.raises(ValueError, match="averaging time"):
+        await device.prepare(TriggerInfo(livetime=0.2))
+
+
+@pytest.mark.asyncio
+async def test_cont_acq_configures_the_capture_path_without_touching_acquisition() -> None:
+    device = await _connect_cont_acq()
+
+    await device.stage()
+    assert await device.cb.capture.get_value() is True
+    assert await device.cb.pre_count.get_value() == 0
+    await device.prepare(TriggerInfo(livetime=0.1))
+    assert await device.cb.post_count.get_value() == 1
+    assert await device.cb_stats.enable_callbacks.get_value() == EnableDisable.ENABLE
+    assert await device.cb_stats.compute_centroid.get_value() is True
+    assert await device.cb_stats.compute_profiles.get_value() is True
+    await device.unstage()
+
+    assert await device.cb.capture.get_value() is False
+    assert await device.driver.acquire.get_value() is True
+    for signal in (device.driver.acquire, device.driver.acquire_mode, device.driver.averaging_time):
+        assert get_mock_put(signal).call_args_list == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("all_channels_address", "other_address"), [(11, 14), (14, 11)])
+async def test_cont_acq_stage_rejects_a_capture_path_off_the_all_channels_block(
+    all_channels_address: int, other_address: int
+) -> None:
+    device = await _connect_cont_acq(all_channels_address)
+    set_mock_value(device.cb.nd_array_address, other_address)
+    with pytest.raises(RuntimeError, match="all-channels block"):
+        await device.stage()
+
+    set_mock_value(device.cb.nd_array_address, all_channels_address)
+    set_mock_value(device.cb_stats.nd_array_port, "EM")
+    with pytest.raises(RuntimeError, match="circular buffer"):
+        await device.stage()
+
+
+@pytest.mark.asyncio
+async def test_cont_acq_trigger_reads_the_first_complete_block_after_it() -> None:
+    device = await _connect_cont_acq(all_channels_address=14)
+    set_mock_value(device.cb.array_counter, 10)
+    set_mock_value(device.cb_stats.array_counter, 3)
+    await device.stage()
+    gate_opened = asyncio.Event()
+
+    with callback_on_mock_put(device.cb.trigger_, lambda value: gate_opened.set()):
+        status = device.trigger()
+        # The block in progress started before the trigger, so the gate stays shut.
+        await _assert_pending(status)
+        assert not gate_opened.is_set()
+
+        set_mock_value(device.cb.array_counter, 11)
+        await asyncio.wait_for(gate_opened.wait(), timeout=1)
+    await _assert_pending(status)
+
+    # The circular buffer has passed the next block on, but the statistics plugin
+    # has not processed it yet.
+    set_mock_value(device.cb.trigger_, False)
+    await _assert_pending(status)
+
+    block_means = np.arange(14, dtype=np.float64) * 1.5
+    set_mock_value(device.cb_stats.profile_average_x, block_means)
+    set_mock_value(device.cb_stats.array_counter, 4)
+    await asyncio.wait_for(status, timeout=1)
+
+    readings = await device.read()
+    assert {name: reading["value"] for name, reading in readings.items()} == {
+        f"em-{channel}": block_means[index] for index, channel in enumerate(QUADEM_TIME_SERIES_CHANNELS)
+    }
+    assert device.hints["fields"] == [f"em-current_{index}" for index in range(1, 5)]
