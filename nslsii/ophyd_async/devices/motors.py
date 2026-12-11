@@ -2,7 +2,8 @@
 
 PV names follow the NSLS-II convention ``{prefix}-Ax:{axis}}}Mtr``, e.g. with
 ``prefix="XF:31ID1-ES{Stg:1"`` (or ``"XF:31ID1-ES{Stg:1-Ax:"``) the X axis motor is
-``XF:31ID1-ES{Stg:1-Ax:X}Mtr``.
+``XF:31ID1-ES{Stg:1-Ax:X}Mtr``. Read-only encoder axes, such as ``...-Ax:Xe}Mtr``, follow
+the same convention.
 """
 
 import asyncio
@@ -13,6 +14,7 @@ from typing import Annotated, Any, ClassVar, get_origin, get_type_hints
 from bluesky.protocols import Locatable, Location, Stoppable
 from ophyd_async.core import StandardReadable, WatchableAsyncStatus, forward_watcher_updates
 from ophyd_async.core import StandardReadableFormat as Format
+from ophyd_async.epics.core import epics_signal_r
 from ophyd_async.epics.motor import Motor
 
 StagePosition = Sequence[float | None] | Mapping[str, float]
@@ -27,6 +29,39 @@ class AxisSuffix:
     """
 
     suffix: str
+
+
+class Encoder(StandardReadable):
+    """Read-only EPICS motor record serving an additional encoder of an axis.
+
+    Used when an axis has a second encoder, often one too fine for the controller's
+    control loop, published as its own motor record. It reads like a ``Motor`` without a
+    setpoint: the user readback (``.RBV``) is named after the device and hinted, and the
+    engineering units (``.EGU``), motor and encoder resolutions (``.MRES``, ``.ERES``)
+    and user offset (``.OFF``) are configuration.
+
+    Parameters
+    ----------
+    prefix : str
+        Motor record name, e.g. ``"XF:29ID1-OP:1{Mir:2-Ax:Rxe}Mtr"``.
+    name : str
+        Name of the device.
+    """
+
+    def __init__(self, prefix: str, name: str = ""):
+        with self.add_children_as_readables(Format.CONFIG_SIGNAL):
+            self.motor_egu = epics_signal_r(str, prefix + ".EGU")
+            self.motor_resolution = epics_signal_r(float, prefix + ".MRES")
+            self.encoder_resolution = epics_signal_r(float, prefix + ".ERES")
+            self.offset = epics_signal_r(float, prefix + ".OFF")
+        with self.add_children_as_readables(Format.HINTED_SIGNAL):
+            self.user_readback = epics_signal_r(float, prefix + ".RBV")
+        super().__init__(name=name)
+
+    def set_name(self, name: str, *, child_name_separator: str | None = None) -> None:
+        """Name the readback after the encoder, as a ``Motor`` names its readback."""
+        super().set_name(name, child_name_separator=child_name_separator)
+        self.user_readback.set_name(name)
 
 
 class MotorizedStage(StandardReadable, Locatable[StagePosition], Stoppable):
@@ -48,6 +83,12 @@ class MotorizedStage(StandardReadable, Locatable[StagePosition], Stoppable):
     ``Annotated`` metadata, e.g. ``theta: Annotated[Motor, AxisSuffix("Th")]``. Values
     passed via ``axis_suffixes`` take precedence over it.
 
+    Read-only encoder axes are declared the same way, with an ``Encoder`` (or subclass)
+    annotation, e.g. ``x_enc: Annotated[Encoder, AxisSuffix("Xe")]`` for
+    ``{prefix}Xe}}Mtr``, and take ``AxisSuffix``, ``axis_suffixes`` and ``axis_kwargs``
+    alike. They are read with the stage but are not in ``axes``, so ``set``, ``locate``
+    and ``stop`` never touch them; ``encoders`` holds them instead.
+
     Parameters
     ----------
     prefix : str
@@ -56,11 +97,12 @@ class MotorizedStage(StandardReadable, Locatable[StagePosition], Stoppable):
     name : str
         Name of the device.
     axis_suffixes : Mapping[str, str], optional
-        Per-axis override of the PV axis component, e.g. ``{"x": "X1"}``. Defaults to
-        the axis's ``AxisSuffix``, or the upper-cased attribute name if it has none.
+        Per-axis override of the PV axis component, e.g. ``{"x": "X1"}``, for motor and
+        encoder axes. Defaults to the axis's ``AxisSuffix``, or the upper-cased attribute
+        name if it has none.
     axis_kwargs : Mapping[str, Mapping[str, Any]], optional
-        Per-axis keyword arguments passed to that axis's motor constructor, e.g.
-        ``{"z": {"some_option": 1.0}}`` for an axis annotated with a custom ``Motor``
+        Per-axis keyword arguments passed to that axis's motor or encoder constructor,
+        e.g. ``{"z": {"some_option": 1.0}}`` for an axis annotated with a custom ``Motor``
         subclass.
     motor_suffix : str
         Suffix appended after the axis component, ``"}Mtr"`` by default.
@@ -71,32 +113,41 @@ class MotorizedStage(StandardReadable, Locatable[StagePosition], Stoppable):
     """
 
     _axes: ClassVar[dict[str, type[Motor]]] = {}
+    _encoders: ClassVar[dict[str, type[Encoder]]] = {}
     _axis_default_kwargs: ClassVar[dict[str, dict[str, Any]]] = {}
     _axis_default_suffixes: ClassVar[dict[str, str]] = {}
 
     def __init_subclass__(cls, **kwargs):
-        """Automatically infer the axes, their motor types, and any default motor kwargs
-        and PV axis components given via ``Annotated`` from the subclass's Motor annotations."""
+        """Automatically infer the motor and encoder axes, their types, and any default
+        kwargs and PV axis components given via ``Annotated`` from the subclass's
+        ``Motor`` and ``Encoder`` annotations."""
 
         super().__init_subclass__(**kwargs)
         cls._axes = {}
+        cls._encoders = {}
         cls._axis_default_kwargs = {}
         cls._axis_default_suffixes = {}
         for attr, hint in get_type_hints(cls, include_extras=True).items():
             metadata: tuple[Any, ...] = ()
             if get_origin(hint) is Annotated:
                 hint, metadata = hint.__origin__, hint.__metadata__
-            if isinstance(hint, type) and issubclass(hint, Motor):
+            if not isinstance(hint, type):
+                continue
+            if issubclass(hint, Motor):
                 cls._axes[attr] = hint
-                cls._axis_default_kwargs[attr] = {
-                    key: value
-                    for item in metadata
-                    if isinstance(item, Mapping)
-                    for key, value in item.items()
-                }
-                for item in metadata:
-                    if isinstance(item, AxisSuffix):
-                        cls._axis_default_suffixes[attr] = item.suffix
+            elif issubclass(hint, Encoder):
+                cls._encoders[attr] = hint
+            else:
+                continue
+            cls._axis_default_kwargs[attr] = {
+                key: value
+                for item in metadata
+                if isinstance(item, Mapping)
+                for key, value in item.items()
+            }
+            for item in metadata:
+                if isinstance(item, AxisSuffix):
+                    cls._axis_default_suffixes[attr] = item.suffix
 
     def __init__(
         self,
@@ -109,28 +160,33 @@ class MotorizedStage(StandardReadable, Locatable[StagePosition], Stoppable):
     ):
         axis_suffixes = dict(axis_suffixes or {})
         axis_kwargs = dict(axis_kwargs or {})
-        if unknown := (set(axis_suffixes) | set(axis_kwargs)) - set(self._axes):
+        axis_classes: dict[str, type[Motor | Encoder]] = {**self._axes, **self._encoders}
+        if unknown := (set(axis_suffixes) | set(axis_kwargs)) - set(axis_classes):
             raise ValueError(
                 f"Unknown axes {sorted(unknown)} for {type(self).__name__}, "
-                f"expected a subset of {list(self._axes)}"
+                f"expected a subset of {list(axis_classes)}"
             )
 
         if append_ax and not prefix.endswith("-Ax:"):
             prefix = f"{prefix}-Ax:"
         with self.add_children_as_readables():
-            for axis, motor_cls in self._axes.items():
+            for axis, axis_cls in axis_classes.items():
                 pv_axis = axis_suffixes.get(
                     axis, self._axis_default_suffixes.get(axis, axis.upper())
                 )
                 kwargs = {**self._axis_default_kwargs[axis], **axis_kwargs.get(axis, {})}
-                motor = motor_cls(f"{prefix}{pv_axis}{motor_suffix}", **kwargs)
-                setattr(self, axis, motor)
+                setattr(self, axis, axis_cls(f"{prefix}{pv_axis}{motor_suffix}", **kwargs))
         super().__init__(name=name)
 
     @property
     def axes(self) -> dict[str, Motor]:
         """The stage's motors, keyed by axis name, in axis order."""
         return {axis: getattr(self, axis) for axis in self._axes}
+
+    @property
+    def encoders(self) -> dict[str, Encoder]:
+        """The stage's read-only encoders, keyed by axis name, in definition order."""
+        return {axis: getattr(self, axis) for axis in self._encoders}
 
     def _targets(self, value: StagePosition) -> dict[str, float]:
         if isinstance(value, Mapping):

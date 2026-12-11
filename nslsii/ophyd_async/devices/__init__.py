@@ -1,5 +1,6 @@
 from .motors import (
     AxisSuffix,
+    Encoder,
     KBMirror,
     MotorizedStage,
     XYPitchRollYawStage,
@@ -61,6 +62,7 @@ from .xspress3 import (
 
 __all__ = [
     "AxisSuffix",
+    "Encoder",
     "KBMirror",
     "InterlockAcknowledge",
     "MockShutter",
