@@ -18,6 +18,7 @@ from ophyd_async.core import (
 
 from nslsii.ophyd_async.devices.shutter import (
     InterlockAcknowledge,
+    MotorizedFastShutter,
     Shutter,
     ShutterStatus,
 )
@@ -460,3 +461,112 @@ def test_monitor_events_match_their_descriptor(RE: RunEngine):
     for event in events:
         assert set(event["data"]) == set(descriptor["data_keys"])
     assert descriptor["data_keys"]["sh"]["dtype"] == "boolean"
+
+
+def _fast_shutter(**kwargs) -> MotorizedFastShutter:
+    with init_devices(mock=True):
+        fs = MotorizedFastShutter("XF:TEST{FS:1-Ax:Y}Mtr", 10.0, 0.0, name="fs", **kwargs)
+    set_mock_value(fs.motor.deadband, 0.01)
+    return fs
+
+
+@pytest.mark.parametrize(
+    "value, position, is_open",
+    [
+        (True, 10.0, True),
+        (1, 10.0, True),
+        ("Open", 10.0, True),
+        (False, 0.0, False),
+        (0, 0.0, False),
+        ("Close", 0.0, False),
+        ("Closed", 0.0, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_fast_shutter_moves_the_motor(RE: RunEngine, value, position, is_open):
+    fs = _fast_shutter()
+    set_mock_value(fs.motor.user_readback, 10.0 if position == 0.0 else 0.0)
+
+    RE(bps.mv(fs, value))
+
+    assert await fs.motor.user_readback.get_value() == position
+    reading = await fs.read()
+    assert set(reading) == {"fs"}
+    assert reading["fs"]["value"] is is_open
+
+
+@pytest.mark.parametrize(
+    "readback, tolerance, is_open",
+    [
+        (10.005, None, True),  # within the motor's 0.01 deadband
+        (10.05, None, False),
+        (10.05, 0.1, True),  # an explicit tolerance overrides the deadband
+        (5.0, None, False),  # between the positions
+    ],
+)
+@pytest.mark.asyncio
+async def test_fast_shutter_is_open_within_tolerance(RE: RunEngine, readback, tolerance, is_open):
+    fs = _fast_shutter(tolerance=tolerance)
+    set_mock_value(fs.motor.user_readback, readback)
+    assert await fs.is_open.get_value() is is_open
+
+
+@pytest.mark.asyncio
+async def test_fast_shutter_positions_are_configuration(RE: RunEngine):
+    fs = _fast_shutter()
+    config = await fs.read_configuration()
+    assert config["fs-open_position"]["value"] == 10.0
+    assert config["fs-closed_position"]["value"] == 0.0
+    assert fs.hints == {"fields": ["fs"]}
+
+
+def test_fast_shutter_monitor_events_match_their_descriptor(RE: RunEngine):
+    fs = _fast_shutter()
+    docs: list[tuple[str, dict]] = []
+
+    def plan():
+        yield from bps.open_run()
+        yield from bps.monitor(fs, name="fast_shutter")
+        yield from bps.mv(fs, True)
+        yield from bps.unmonitor(fs)
+        yield from bps.close_run()
+
+    RE(plan(), lambda name, doc: docs.append((name, doc)))
+
+    (descriptor,) = [d for n, d in docs if n == "descriptor" and d["name"] == "fast_shutter"]
+    events = [d for n, d in docs if n == "event" and d["descriptor"] == descriptor["uid"]]
+    assert events[0]["data"] == {"fs": False}
+    assert events[-1]["data"] == {"fs": True}
+    for event in events:
+        assert set(event["data"]) == set(descriptor["data_keys"])
+    assert descriptor["data_keys"]["fs"]["dtype"] == "boolean"
+
+
+@pytest.mark.parametrize("value", [2, "Opened", "close", 1.0, None, _ValveStatus.OPEN])
+@pytest.mark.asyncio
+async def test_fast_shutter_rejects_other_values(RE: RunEngine, value):
+    fs = _fast_shutter()
+    with pytest.raises(ValueError, match="Can't set fs"):
+        await fs.set(value)
+
+
+@pytest.mark.parametrize(
+    "args, kwargs", [((5.0, 5.0), {}), ((10.0, 0.0), {"tolerance": -1})]
+)
+def test_fast_shutter_invalid_arguments(args, kwargs):
+    with pytest.raises(ValueError):
+        MotorizedFastShutter("XF:TEST{FS:1-Ax:Y}Mtr", *args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_fast_shutter_forwards_the_motor_progress(RE: RunEngine):
+    fs = _fast_shutter()
+    updates: list[dict] = []
+
+    status = fs.set(True)
+    status.watch(lambda **kwargs: updates.append(kwargs))
+    await status
+
+    assert updates
+    assert updates[-1]["target"] == 10.0
+    assert updates[-1]["current"] == 10.0

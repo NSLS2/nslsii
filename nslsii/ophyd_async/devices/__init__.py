@@ -19,9 +19,22 @@ from .machine import (
     NSLS2OpsMode,
     NSLS2StorageRing,
 )
+from .power_distribution import (
+    APCAllOutletsCommand,
+    APCOutletOnDelay,
+    APCOutletState,
+    APCPDU,
+    APCPDULoadStatus,
+    APCPDUModel,
+    APCPDUOutlet,
+    CaparocChannel,
+    CaparocCircuitBreaker,
+    CaparocModule,
+)
 from .shutter import (
     InterlockAcknowledge,
     MockShutter,
+    MotorizedFastShutter,
     PPSShutter,
     Shutter,
     ShutterStatus,
@@ -61,11 +74,22 @@ from .xspress3 import (
 
 
 __all__ = [
+    "APCAllOutletsCommand",
+    "APCOutletOnDelay",
+    "APCOutletState",
+    "APCPDU",
+    "APCPDULoadStatus",
+    "APCPDUModel",
+    "APCPDUOutlet",
+    "CaparocChannel",
+    "CaparocCircuitBreaker",
+    "CaparocModule",
     "AxisSuffix",
     "Encoder",
     "KBMirror",
     "InterlockAcknowledge",
     "MockShutter",
+    "MotorizedFastShutter",
     "PPSShutter",
     "Shutter",
     "ShutterStatus",
