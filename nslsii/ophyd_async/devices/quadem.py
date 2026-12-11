@@ -502,7 +502,7 @@ class QuadEMBlockStatsIO(NDStatsIO):
     Parameters
     ----------
     prefix : str
-        PV prefix of the plugin, such as ``"PREFIX:CBStats1:"``.
+        PV prefix of the plugin, such as ``"PREFIX:CB1:Stats1:"``.
     name : str, optional
         Ophyd device name.
 
@@ -752,7 +752,7 @@ class ContAcqQuadEM(QuadEM):
     Notes
     -----
     The IOC must acquire continuously and load a circular buffer (``CB1:``)
-    on the all-channels block and a statistics plugin (``CBStats1:``)
+    on the all-channels block and a statistics plugin (``CB1:Stats1:``)
     reading it, as the ``nsls2.ioc_deploy`` ``tetramm`` and ``nsls2em`` roles
     do. Each trigger passes the next complete block through the circular
     buffer and reads the mean of every channel of that block, so acquisition,
@@ -766,7 +766,7 @@ class ContAcqQuadEM(QuadEM):
         prefix: str,
         *,
         cb_suffix: str = "CB1:",
-        cb_stats_suffix: str = "CBStats1:",
+        cb_stats_suffix: str = "CB1:Stats1:",
         all_channels_address: int = _ALL_CHANNELS_ADDRESS,
         with_calibration_controls: bool = False,
         plugins: Mapping[str, NDPluginBaseIO] | None = None,
