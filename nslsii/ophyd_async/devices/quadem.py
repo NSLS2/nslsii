@@ -26,7 +26,6 @@ from ophyd_async.core import (
     SignalR,
     SignalRW,
     StandardDetector,
-    StrictEnum,
     SupersetEnum,
     TriggerInfo,
     merge_gathered_dicts,
@@ -35,6 +34,7 @@ from ophyd_async.core import (
     wait_for_value,
 )
 from ophyd_async.epics.adcore import (
+    ADImageMode,
     NDArrayBaseIO,
     NDCBFlushOnSoftTrgMode,
     NDCircularBuffIO,
@@ -51,7 +51,6 @@ from ophyd_async.epics.core import (
 )
 
 __all__ = [
-    "QuadEMAcquireMode",
     "QuadEMGeometry",
     "QuadEMDriverIO",
     "QuadEMStatsIO",
@@ -80,24 +79,6 @@ QUADEM_TIME_SERIES_CHANNELS: Mapping[str, str] = {
     "pos_x": "PosX:",
     "pos_y": "PosY:",
 }
-
-
-class QuadEMAcquireMode(StrictEnum):
-    """Stable acquisition mode values exposed by quadEM controllers.
-
-    Attributes
-    ----------
-    CONTINUOUS : str
-        Acquire continuously.
-    MULTIPLE : str
-        Acquire a configured number of samples.
-    SINGLE : str
-        Acquire one sample.
-    """
-
-    CONTINUOUS = "Continuous"
-    MULTIPLE = "Multiple"
-    SINGLE = "Single"
 
 
 class QuadEMGeometry(SupersetEnum):
@@ -149,7 +130,7 @@ class QuadEMDriverIO(NDArrayBaseIO):
 
     acquire: A[SignalRW[bool], PvSuffix("Acquire"), EpicsOptions(wait=non_zero)]
     wait_for_plugins: A[SignalRW[bool], PvSuffix("WaitForPlugins")]
-    acquire_mode: A[SignalRW[QuadEMAcquireMode], PvSuffix.rbv("AcquireMode")]
+    acquire_mode: A[SignalRW[ADImageMode], PvSuffix.rbv("AcquireMode")]
     integration_time: A[SignalRW[float], PvSuffix.rbv("IntegrationTime")]
     averaging_time: A[SignalRW[float], PvSuffix.rbv("AveragingTime")]
     fast_averaging_time: A[SignalRW[float], PvSuffix.rbv("FastAveragingTime")]
@@ -288,7 +269,7 @@ class QuadEMInternalTriggerLogic(DetectorTriggerLogic):
 
         operations = [
             _select_internal_trigger_mode(self.driver.trigger_mode),
-            self.driver.acquire_mode.set(QuadEMAcquireMode.SINGLE),
+            self.driver.acquire_mode.set(ADImageMode.SINGLE),
             self.driver.num_acquire.set(1),
             self.driver.wait_for_plugins.set(True),
             *(stats.enable_callbacks.set(EnableDisable.ENABLE) for stats in self.stats),
@@ -559,9 +540,9 @@ class QuadEMContAcqTriggerLogic(DetectorTriggerLogic):
             self.driver.acquire.get_value(),
             self.driver.averaging_time.get_value(),
         )
-        if acquire_mode != QuadEMAcquireMode.CONTINUOUS or not acquiring:
+        if acquire_mode != ADImageMode.CONTINUOUS or not acquiring:
             raise RuntimeError(
-                f"{self.driver.name} must acquire in {QuadEMAcquireMode.CONTINUOUS.value} mode; "
+                f"{self.driver.name} must acquire in {ADImageMode.CONTINUOUS.value} mode; "
                 "gated capture does not start or change acquisition"
             )
         if livetime and livetime != averaging_time:

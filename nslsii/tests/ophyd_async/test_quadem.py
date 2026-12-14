@@ -18,7 +18,7 @@ from ophyd_async.core import (
     soft_signal_rw,
     wait_for_value,
 )
-from ophyd_async.epics.adcore import NDArrayBaseIO, NDPluginBaseIO
+from ophyd_async.epics.adcore import ADImageMode, NDArrayBaseIO, NDPluginBaseIO
 from tiled.client import from_uri
 from tiled.server import SimpleTiledServer
 
@@ -30,7 +30,6 @@ from nslsii.ophyd_async.devices import (
     QUADEM_TIME_SERIES_CHANNELS,
     QuadEM,
     QuadEMAcquireLogic,
-    QuadEMAcquireMode,
     QuadEMDriverIO,
     QuadEMStatsIO,
 )
@@ -89,7 +88,7 @@ async def _connect_cont_acq(all_channels_address: int = 11) -> ContAcqQuadEM:
     await device.connect(mock=True)
     set_mock_value(device.driver.port_name, "EM")
     set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.CONTINUOUS)
+    set_mock_value(device.driver.acquire_mode, ADImageMode.CONTINUOUS)
     set_mock_value(device.driver.averaging_time, 0.1)
     set_mock_value(device.cb.nd_array_port, "EM")
     set_mock_value(device.cb.nd_array_address, all_channels_address)
@@ -157,7 +156,7 @@ async def test_quadem_preparation_and_lifecycle() -> None:
 
     await device.prepare(TriggerInfo(livetime=0.02))
     assert await device.driver.averaging_time.get_value() == 0.02
-    assert await device.driver.acquire_mode.get_value() == QuadEMAcquireMode.SINGLE
+    assert await device.driver.acquire_mode.get_value() == ADImageMode.SINGLE
     assert await device.driver.num_acquire.get_value() == 1
     assert await device.driver.wait_for_plugins.get_value() is True
     for stats_plugin in stats:
@@ -320,10 +319,10 @@ async def test_cont_acq_requires_continuous_acquisition_and_matching_averaging_t
     with pytest.raises(RuntimeError, match="Continuous"):
         await device.prepare(TriggerInfo())
     set_mock_value(device.driver.acquire, True)
-    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.SINGLE)
+    set_mock_value(device.driver.acquire_mode, ADImageMode.SINGLE)
     with pytest.raises(RuntimeError, match="Continuous"):
         await device.prepare(TriggerInfo())
-    set_mock_value(device.driver.acquire_mode, QuadEMAcquireMode.CONTINUOUS)
+    set_mock_value(device.driver.acquire_mode, ADImageMode.CONTINUOUS)
     with pytest.raises(ValueError, match="averaging time"):
         await device.prepare(TriggerInfo(livetime=0.2))
 
