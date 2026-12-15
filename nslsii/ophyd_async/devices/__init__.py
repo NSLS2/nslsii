@@ -16,6 +16,7 @@ from .quadem import (
 )
 from .motors import (
     AxisSuffix,
+    Encoder,
     KBMirror,
     MotorizedStage,
     XYPitchRollYawStage,
@@ -92,6 +93,7 @@ __all__ = [
     "QuadEMStatsIO",
     "QUADEM_TIME_SERIES_CHANNELS",
     "AxisSuffix",
+    "Encoder",
     "KBMirror",
     "InterlockAcknowledge",
     "MockShutter",
