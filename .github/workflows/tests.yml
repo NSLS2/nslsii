@@ -34,7 +34,7 @@ jobs:
       run: |
         set -vxeuo pipefail
         pip install --upgrade pip wheel
-        pip install . --group dev
+        pip install ".[ophyd-async]" --group dev
         pip list
 
     - name: Test with pytest

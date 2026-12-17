@@ -8959,7 +8959,6 @@ packages:
   - opentelemetry-exporter-otlp-proto-http
   - opentelemetry-sdk
   - ophyd
-  - ophyd-async[ca]>=0.22
   - packaging
   - pillow
   - psutil
@@ -8969,6 +8968,7 @@ packages:
   - redis
   - redis-json-dict
   - requests
+  - ophyd-async[ca]>=0.22 ; extra == 'ophyd-async'
   requires_python: '>=3.11,<3.14'
 - pypi: https://files.pythonhosted.org/packages/01/56/14ebe3a3363a46cf825f18abfa7ffe27692f446118d31d7181276878b92d/ophyd_async-0.22.0-py3-none-any.whl
   name: ophyd-async

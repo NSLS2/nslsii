@@ -37,7 +37,6 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http",
   "opentelemetry-sdk",
   "ophyd",
-  "ophyd-async[ca]>=0.22",
   "packaging",
   "pillow",
   "psutil",
@@ -49,6 +48,9 @@ dependencies = [
   "requests",
 ]
 dynamic = ["version"]
+
+[project.optional-dependencies]
+ophyd-async = ["ophyd-async[ca]>=0.22"]
 
 [dependency-groups]
 dev = [
@@ -143,7 +145,7 @@ platforms = ["linux-64"]
 python = ">=3.11,<3.15"
 
 [tool.pixi.pypi-dependencies]
-nslsii = { path = ".", editable = true }
+nslsii = { path = ".", editable = true, extras = ["ophyd-async"] }
 
 [tool.pixi.feature.dev.tasks]
 build = { cmd = "python -m build", default-environment = "dev" }
