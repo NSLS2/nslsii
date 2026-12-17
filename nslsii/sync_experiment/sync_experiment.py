@@ -468,6 +468,9 @@ def create_tiled_context(api_key=None):
             username = "external user" if oauth2_spec else tokens["identity"]["id"]
             print(confirmation_message.format(id=username))
 
+        # Tiled sets these only for single-provider servers; logout and refresh use them.
+        context.client_id = client_id if oauth2_spec else None
+        context.scopes = scopes
         context.configure_auth(tokens, remember_me=False)
 
         for identity in context.whoami()["identities"]:
