@@ -33,6 +33,8 @@ def print_version_info(
     """Print version information for bluesky, ophyd_async, tiled, and any additional packages.
     
     Requires that the package version be exported at the top level of the package as __version__.
+    ``ophyd_async``, which is installed only with the ``nslsii[ophyd-async]`` extra, and additional
+    packages are reported as not found if they cannot be imported.
 
     Parameters
     ----------
@@ -45,7 +47,6 @@ def print_version_info(
     """
 
     from bluesky import __version__ as bluesky_version
-    from ophyd_async import __version__ as ophyd_async_version
     if include_ophyd:
         from ophyd import __version__ as ophyd_version
     from tiled import __version__ as tiled_version
@@ -54,7 +55,7 @@ def print_version_info(
 
     print(f"\n{BOLD}Version Information{RESET}\n")
     print(f"  {BOLD}bluesky{RESET}: {BLUE}{bluesky_version}{RESET}")
-    print(f"  {BOLD}ophyd_async{RESET}: {BLUE}{ophyd_async_version}{RESET}")
+    _print_package_version("ophyd_async")
     if include_ophyd:
         print(f"  {BOLD}ophyd{RESET}: {BLUE}{ophyd_version}{RESET}")
     print(f"  {BOLD}tiled{RESET}: {BLUE}{tiled_version}{RESET}")
@@ -62,9 +63,14 @@ def print_version_info(
         print(f"  {BOLD}databroker{RESET}: {BLUE}{databroker_version}{RESET}")
 
     for package in additional_packages:
-        try:
-            module = importlib.import_module(package)
-            version = getattr(module, "__version__", "unknown")
-            print(f"  {BOLD}{package}{RESET}: {BLUE}{version}{RESET}")
-        except ImportError:
-            print(f"  {BOLD}{package}{RESET}: {RED}not found{RESET}")
+        _print_package_version(package)
+
+
+def _print_package_version(package: str):
+    try:
+        module = importlib.import_module(package)
+    except ImportError:
+        print(f"  {BOLD}{package}{RESET}: {RED}not found{RESET}")
+        return
+    version = getattr(module, "__version__", "unknown")
+    print(f"  {BOLD}{package}{RESET}: {BLUE}{version}{RESET}")
