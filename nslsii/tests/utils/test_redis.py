@@ -1,9 +1,11 @@
 """Tests for redis-related parameter changes in utils, __init__, and sync_experiment."""
 
-from unittest.mock import MagicMock, patch, mock_open
+from unittest.mock import ANY, MagicMock, patch, mock_open
 
 import httpx2
 import pytest
+import redis
+from tiled.client.utils import handle_error
 
 import sys
 
@@ -324,3 +326,355 @@ def test_revoke_active_api_key_retains_key_on_server_error():
     mock_set_api_key.assert_not_called()
     tiled_context.logout.assert_called_once_with()
     tiled_context.close.assert_called_once_with()
+
+
+def _http_error(status, method="DELETE"):
+    request = httpx2.Request(method, "https://tiled.example/auth/apikey")
+    return httpx2.HTTPStatusError(
+        "error", request=request, response=httpx2.Response(status, request=request)
+    )
+
+
+@pytest.fixture()
+def revoke_mocks():
+    """Patch revoke_active_api_key's Tiled and Redis access; yield the mocks."""
+    tiled_context = MagicMock()
+    tiled_context.api_key = "abcdefgh-active-key"
+    with (
+        patch.object(_sync_mod, "get_api_key", return_value="abcdefgh-active-key"),
+        patch.object(
+            _sync_mod, "create_tiled_context", return_value=(tiled_context, None)
+        ) as mock_create,
+        patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
+    ):
+        yield {
+            "context": tiled_context,
+            "create_tiled_context": mock_create,
+            "set_api_key": mock_set_api_key,
+        }
+
+
+@pytest.mark.parametrize("stored", [None, ""])
+def test_revoke_active_api_key_without_stored_key(revoke_mocks, stored):
+    redis_client = MagicMock()
+    with patch.object(_sync_mod, "get_api_key", return_value=stored):
+        _sync_mod.revoke_active_api_key(redis_client, "smi", None)
+
+    revoke_mocks["create_tiled_context"].assert_not_called()
+    revoke_mocks["set_api_key"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "revoke_error", [None, _http_error(404)], ids=["revoked", "already-revoked"]
+)
+def test_revoke_active_api_key_clears_revoked_key(revoke_mocks, revoke_error):
+    redis_client = MagicMock()
+    tiled_context = revoke_mocks["context"]
+    tiled_context.revoke_api_key.side_effect = revoke_error
+
+    _sync_mod.revoke_active_api_key(redis_client, "smi", None)
+
+    tiled_context.revoke_api_key.assert_called_once_with("abcdefgh")
+    revoke_mocks["set_api_key"].assert_called_once_with(redis_client, "smi", None, "")
+    tiled_context.logout.assert_called_once_with()
+    tiled_context.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "method, error",
+    [
+        ("which_api_key", httpx2.ConnectError("Tiled is unreachable")),
+        ("which_api_key", _http_error(503, "GET")),
+        ("revoke_api_key", httpx2.ConnectError("Tiled is unreachable")),
+        ("revoke_api_key", httpx2.ReadTimeout("Tiled timed out")),
+    ],
+    ids=["validate-network", "validate-server", "revoke-network", "revoke-timeout"],
+)
+def test_revoke_active_api_key_retains_key_on_request_error(
+    revoke_mocks, method, error
+):
+    tiled_context = revoke_mocks["context"]
+    getattr(tiled_context, method).side_effect = error
+
+    with pytest.raises(type(error)) as excinfo:
+        _sync_mod.revoke_active_api_key(MagicMock(), "smi", None)
+
+    assert excinfo.value is error
+    revoke_mocks["set_api_key"].assert_not_called()
+    tiled_context.logout.assert_called_once_with()
+    tiled_context.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_http_error(401, "GET"), httpx2.ConnectError("Tiled is unreachable")],
+    ids=["unauthorized", "network"],
+)
+def test_revoke_active_api_key_retains_key_when_context_fails(revoke_mocks, error):
+    revoke_mocks["create_tiled_context"].side_effect = error
+
+    with pytest.raises(type(error)):
+        _sync_mod.revoke_active_api_key(MagicMock(), "smi", None)
+
+    revoke_mocks["set_api_key"].assert_not_called()
+
+
+def test_revoke_active_api_key_propagates_redis_error_after_revocation(revoke_mocks):
+    tiled_context = revoke_mocks["context"]
+    revoke_mocks["set_api_key"].side_effect = redis.exceptions.ConnectionError()
+
+    with pytest.raises(redis.exceptions.ConnectionError):
+        _sync_mod.revoke_active_api_key(MagicMock(), "smi", None)
+
+    tiled_context.revoke_api_key.assert_called_once_with("abcdefgh")
+    tiled_context.logout.assert_called_once_with()
+    tiled_context.close.assert_called_once_with()
+
+
+def test_revoke_active_api_key_continues_when_logout_fails(revoke_mocks, capsys):
+    redis_client = MagicMock()
+    tiled_context = revoke_mocks["context"]
+    tiled_context.logout.side_effect = _http_error(502, "GET")
+
+    _sync_mod.revoke_active_api_key(redis_client, "smi", None)
+
+    revoke_mocks["set_api_key"].assert_called_once_with(redis_client, "smi", None, "")
+    tiled_context.close.assert_called_once_with()
+    assert "Failed to log out of Tiled" in capsys.readouterr().err
+
+
+def test_revoke_active_api_key_aborts_when_close_fails(revoke_mocks):
+    redis_client = MagicMock()
+    revoke_mocks["context"].close.side_effect = RuntimeError("close failed")
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        _sync_mod.revoke_active_api_key(redis_client, "smi", None)
+
+    # The key was revoked before cleanup failed, so it is already cleared.
+    revoke_mocks["set_api_key"].assert_called_once_with(redis_client, "smi", None, "")
+
+
+# ---------------------------------------------------------------------------
+# Credentials on propagated Tiled errors
+# ---------------------------------------------------------------------------
+
+BEARER = "Bearer secret-access-token"
+
+
+def _tiled_error(status):
+    """An error as Tiled raises it, for a request sent with a bearer token."""
+    request = httpx2.Request(
+        "GET", "https://tiled.example/api/v1/auth/whoami",
+        headers={"Authorization": BEARER},
+    )
+    response = httpx2.Response(
+        status, request=request, headers={"Content-Type": "text/html"}
+    )
+    try:
+        handle_error(response)
+    except Exception as exc:
+        return exc
+    raise AssertionError("handle_error did not raise")
+
+
+def _authorization_headers(exc):
+    """All Authorization headers on requests kept anywhere on the exception chain."""
+    found = []
+    while exc is not None:
+        for obj in (exc, getattr(exc, "response", None)):
+            try:
+                request = getattr(obj, "request", None)
+            except RuntimeError:
+                request = None
+            if isinstance(request, httpx2.Request) and "Authorization" in request.headers:
+                found.append(request.headers["Authorization"])
+        exc = exc.__cause__ or exc.__context__
+    return found
+
+
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        lambda: _tiled_error(401),
+        lambda: _tiled_error(503),
+        lambda: httpx2.ConnectError(
+            "down",
+            request=httpx2.Request(
+                "GET", "https://tiled.example", headers={"Authorization": BEARER}
+            ),
+        ),
+    ],
+    ids=["client-error", "server-error", "network-error"],
+)
+def test_scrub_credentials_removes_authorization(make_error):
+    error = make_error()
+    assert _authorization_headers(error)
+
+    _sync_mod.scrub_credentials(error)
+
+    assert _authorization_headers(error) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [httpx2.ConnectError("no request"), KeyboardInterrupt(), ValueError("x")],
+    ids=["no-request", "keyboard-interrupt", "not-http"],
+)
+def test_scrub_credentials_ignores_errors_without_requests(error):
+    _sync_mod.scrub_credentials(error)
+
+
+def test_create_tiled_context_scrubs_credentials_from_whoami_error(monkeypatch):
+    """A failed whoami() after login must not carry the bearer token."""
+    monkeypatch.delenv("TILED_API_KEY", raising=False)
+    spec = MagicMock(provider="entra", extra_scopes=[], confirmation_message=None)
+    tiled_context = MagicMock()
+    tiled_context.server_info.authentication.providers = [spec]
+    tiled_context.whoami.side_effect = _tiled_error(401)
+
+    with (
+        patch.object(
+            _sync_mod.Context, "from_any_uri", return_value=(tiled_context, None)
+        ),
+        patch.object(_sync_mod, "device_code_grant", return_value={}),
+        pytest.raises(httpx2.HTTPStatusError) as excinfo,
+    ):
+        _sync_mod.create_tiled_context()
+
+    assert excinfo.value.response.status_code == 401
+    assert _authorization_headers(excinfo.value) == []
+    tiled_context.logout.assert_called_once_with()
+    tiled_context.close.assert_called_once_with()
+
+
+def test_sync_experiment_scrubs_credentials_from_create_api_key_error(monkeypatch):
+    """A failed API key creation must not carry the bearer token."""
+    monkeypatch.delenv("BEAMLINE_ACRONYM", raising=False)
+    monkeypatch.delenv("ENDSTATION_ACRONYM", raising=False)
+    tiled_context = MagicMock()
+    tiled_context.create_api_key.side_effect = _tiled_error(401)
+
+    with (
+        patch.object(_sync_mod, "open_redis_client"),
+        patch.object(
+            _sync_mod, "create_tiled_context", return_value=(tiled_context, "user")
+        ),
+        patch.object(_sync_mod, "proposals_can_be_authorized", return_value=True),
+        patch.object(
+            _sync_mod,
+            "retrieve_proposals",
+            return_value=({"123456": {}}, {"123456": "2026-3"}),
+        ),
+        patch.object(_sync_mod, "revoke_active_api_key"),
+        patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
+        pytest.raises(httpx2.HTTPStatusError) as excinfo,
+    ):
+        _sync_mod.sync_experiment([123456], beamline="smi")
+
+    assert excinfo.value.response.status_code == 401
+    assert _authorization_headers(excinfo.value) == []
+    mock_set_api_key.assert_not_called()
+    tiled_context.logout.assert_called_once_with()
+    tiled_context.close.assert_called_once_with()
+
+
+# ---------------------------------------------------------------------------
+# unsync_experiment: clear the metadata before revoking the API key
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def unsync_mocks(monkeypatch):
+    """Run unsync_experiment against an in-memory metadata dict and a mock Tiled.
+
+    The real revoke_active_api_key runs; only its Redis and Tiled access is
+    patched, so the stored key is checked through set_api_key.
+    """
+    monkeypatch.delenv("BEAMLINE_ACRONYM", raising=False)
+    monkeypatch.delenv("ENDSTATION_ACRONYM", raising=False)
+    md = {
+        "data_sessions_authorized": ["pass-123456", "pass-654321"],
+        "data_session": "pass-123456",
+        "cycle": "2026-3",
+        "username": "testuser",
+        "start_datetime": "2026-12-17T12:00:00",
+        "tiled_access_tags": ["pass-123456"],
+        "proposal": {"proposal_id": "123456", "title": "t", "type": "GU", "pi_name": "p"},
+    }
+    tiled_context = MagicMock()
+    tiled_context.api_key = "abcdefgh-active-key"
+    md_at_revoke = []
+    real_revoke = _sync_mod.revoke_active_api_key
+
+    def record_md_and_revoke(*args, **kwargs):
+        md_at_revoke.append(dict(md))
+        return real_revoke(*args, **kwargs)
+
+    with (
+        patch.object(_sync_mod, "open_redis_client"),
+        patch.object(_sync_mod, "RedisJSONDict", return_value=md),
+        patch.object(_sync_mod, "get_api_key", return_value="abcdefgh-active-key"),
+        patch.object(
+            _sync_mod, "create_tiled_context", return_value=(tiled_context, None)
+        ),
+        patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
+        patch.object(
+            _sync_mod, "revoke_active_api_key", side_effect=record_md_and_revoke
+        ),
+    ):
+        yield {
+            "md": md,
+            "context": tiled_context,
+            "set_api_key": mock_set_api_key,
+            "md_at_revoke": md_at_revoke,
+        }
+
+
+def _assert_unsynced(md):
+    assert "data_session" not in md
+    assert "cycle" not in md
+    assert md["data_sessions_authorized"] == []
+    assert md["tiled_access_tags"] == []
+    assert md["username"] == ""
+
+
+def test_unsync_experiment_clears_metadata_when_revocation_fails(unsync_mocks, capsys):
+    """A Tiled outage must not leave acquisition enabled."""
+    error = httpx2.ConnectError("Tiled is unreachable")
+    unsync_mocks["context"].which_api_key.side_effect = error
+
+    with pytest.raises(httpx2.ConnectError) as excinfo:
+        _sync_mod.unsync_experiment(beamline="smi")
+
+    assert excinfo.value is error
+    # The metadata was already cleared when revocation was attempted.
+    assert len(unsync_mocks["md_at_revoke"]) == 1
+    _assert_unsynced(unsync_mocks["md_at_revoke"][0])
+    _assert_unsynced(unsync_mocks["md"])
+    # The key is retained for a later retry.
+    unsync_mocks["set_api_key"].assert_not_called()
+    out = capsys.readouterr().out
+    assert "could not be revoked" in out
+    assert "Deactivated experiment" not in out
+
+
+def test_unsync_experiment_retry_revokes_key(unsync_mocks, capsys):
+    """Re-running unsync after a failed revocation completes it."""
+    tiled_context = unsync_mocks["context"]
+    tiled_context.which_api_key.side_effect = httpx2.ConnectError("Tiled is unreachable")
+    with pytest.raises(httpx2.ConnectError):
+        _sync_mod.unsync_experiment(beamline="smi")
+    capsys.readouterr()
+
+    # Each run creates a new context; the first run's cleanup cleared this one's key.
+    tiled_context.api_key = "abcdefgh-active-key"
+    tiled_context.which_api_key.side_effect = None
+    _sync_mod.unsync_experiment(beamline="smi")
+
+    assert len(unsync_mocks["md_at_revoke"]) == 2
+    tiled_context.revoke_api_key.assert_called_once_with("abcdefgh")
+    unsync_mocks["set_api_key"].assert_called_once_with(ANY, "smi", None, "")
+    _assert_unsynced(unsync_mocks["md"])
+    out = capsys.readouterr().out
+    assert "could not be revoked" not in out
+    assert "Deactivated experiment" in out
