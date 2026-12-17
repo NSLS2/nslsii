@@ -1,5 +1,6 @@
 from .motors import (
     AxisSuffix,
+    Encoder,
     KBMirror,
     MotorizedStage,
     XYPitchRollYawStage,
@@ -34,6 +35,13 @@ from .rbd9103 import (
     RBD9103InRangeState,
     RBD9103Filter,
 )
+from .eurotherm3k import (
+    Eurotherm3k,
+    Eurotherm3kLoop,
+    Eurotherm3kControlMode,
+    Eurotherm3kOnOff,
+    Eurotherm3kRampRateUnit,
+)
 from .xspress3 import (
     Xspress3AcquireLogic,
     Xspress3Channel,
@@ -54,6 +62,7 @@ from .xspress3 import (
 
 __all__ = [
     "AxisSuffix",
+    "Encoder",
     "KBMirror",
     "InterlockAcknowledge",
     "MockShutter",
@@ -84,6 +93,11 @@ __all__ = [
     "RBD9103SamplingMode",
     "RBD9103InRangeState",
     "RBD9103Filter",
+    "Eurotherm3k",
+    "Eurotherm3kLoop",
+    "Eurotherm3kControlMode",
+    "Eurotherm3kOnOff",
+    "Eurotherm3kRampRateUnit",
     "Xspress3AcquireLogic",
     "Xspress3Channel",
     "Xspress3Detector",

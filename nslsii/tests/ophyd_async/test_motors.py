@@ -3,11 +3,12 @@ from typing import Annotated
 import bluesky.plan_stubs as bps
 import pytest
 from bluesky.run_engine import call_in_bluesky_event_loop
-from ophyd_async.core import init_devices
+from ophyd_async.core import init_devices, set_mock_value
 from ophyd_async.epics.motor import Motor
 
 from nslsii.ophyd_async.devices import (
     AxisSuffix,
+    Encoder,
     KBMirror,
     MotorizedStage,
     XYPitchRollYawStage,
@@ -21,6 +22,11 @@ from nslsii.ophyd_async.devices import (
 )
 
 PREFIX = "XF:31ID1-ES{Stg:1-Ax:"
+
+
+class EncodedXYStage(XYStage):
+    x_enc: Annotated[Encoder, AxisSuffix("Xe")]
+    y_enc: Encoder
 
 
 @pytest.mark.parametrize(
@@ -198,3 +204,44 @@ def test_stage_in_plans(RE):
     event = next(doc for name, doc in docs if name == "event")
     assert event["data"]["stage-x"] == 4.0
     assert event["data"]["stage-y"] == -2.5
+
+
+def test_encoder_axes_follow_pv_convention_but_are_not_stage_axes():
+    stage = EncodedXYStage(PREFIX, name="stage", axis_suffixes={"y_enc": "Ye"})
+    assert tuple(stage.axes) == ("x", "y")
+    assert stage.encoders == {"x_enc": stage.x_enc, "y_enc": stage.y_enc}
+    assert stage.x_enc.user_readback.source == f"ca://{PREFIX}Xe}}Mtr.RBV"
+    assert stage.y_enc.user_readback.source == f"ca://{PREFIX}Ye}}Mtr.RBV"
+    assert EncodedXYStage(PREFIX).y_enc.user_readback.source == f"ca://{PREFIX}Y_ENC}}Mtr.RBV"
+
+
+@pytest.mark.asyncio
+async def test_set_rejects_encoder_axes():
+    async with init_devices(mock=True):
+        stage = EncodedXYStage(PREFIX)
+
+    with pytest.raises(ValueError, match="Unknown axes"):
+        await stage.set({"x_enc": 1.0})
+    with pytest.raises(ValueError, match="expects 2 positions"):
+        await stage.set((1.0, 2.0, 3.0))
+
+
+def test_encoders_in_plans(RE):
+    with init_devices(mock=True):
+        stage = EncodedXYStage(PREFIX)
+    set_mock_value(stage.x_enc.user_readback, 0.125)
+    set_mock_value(stage.x_enc.motor_egu, "mrad")
+
+    docs = []
+
+    def read_plan():
+        yield from bps.open_run()
+        yield from bps.trigger_and_read([stage])
+        yield from bps.close_run()
+
+    RE(read_plan(), lambda name, doc: docs.append((name, doc)))
+    descriptor = next(doc for name, doc in docs if name == "descriptor")
+    event = next(doc for name, doc in docs if name == "event")
+    assert event["data"]["stage-x_enc"] == 0.125
+    assert descriptor["configuration"]["stage"]["data"]["stage-x_enc-motor_egu"] == "mrad"
+    assert {"stage-x_enc", "stage-y_enc"} <= set(stage.hints["fields"])
