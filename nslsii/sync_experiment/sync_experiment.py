@@ -115,6 +115,9 @@ def sync_experiment(
         api_key_info = create_api_key(tiled_context, data_sessions, normalized_beamline)
         api_key = api_key_info["secret"]
         set_api_key(apikey_redis_client, normalized_beamline, endstation, api_key)
+    except BaseException as exc:
+        scrub_credentials(exc)
+        raise
     finally:
         close_tiled_context(tiled_context)
 
@@ -483,6 +486,7 @@ def create_tiled_context(api_key=None):
             # Don't leave tokens reachable from the traceback, e.g. in IPython.
             tokens = None
             traceback.clear_frames(exc.__traceback__)
+            scrub_credentials(exc)
         raise
 
     return context, username
@@ -514,6 +518,24 @@ _TOKEN_PARAM = re.compile(r"([?&][^=&\s]*token[^=&\s]*=)[^&\s'\"]+", re.IGNORECA
 
 def redact_tokens(text):
     return _TOKEN_PARAM.sub(r"\1<redacted>", text)
+
+
+def scrub_credentials(exc):
+    """
+    Remove the Authorization header from HTTP requests kept on an exception
+    and its chain. The original exception is otherwise left unchanged.
+    """
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        for obj in (exc, getattr(exc, "response", None)):
+            try:
+                request = getattr(obj, "request", None)
+            except RuntimeError:  # httpx2 raises this when no request is set
+                request = None
+            if isinstance(request, httpx2.Request):
+                request.headers.pop("Authorization", None)
+        exc = exc.__cause__ or exc.__context__
 
 
 def create_api_key(tiled_context, data_sessions, beamline):
