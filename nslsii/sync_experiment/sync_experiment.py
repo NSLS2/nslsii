@@ -111,12 +111,15 @@ def sync_experiment(
         proposals, cycles = retrieve_proposals(facility, beamline, proposal_ids)
         # Acquisition stays off if anything below fails.
         unsync_experiment(facility, beamline, endstation, verbose)
-        api_key_info = create_api_key(tiled_context, data_sessions, normalized_beamline)
-        api_key = api_key_info["secret"]
-        set_api_key(apikey_redis_client, normalized_beamline, endstation, api_key)
+        # The secret is passed on directly, so no local variable keeps it.
+        set_api_key(
+            apikey_redis_client,
+            normalized_beamline,
+            endstation,
+            create_api_key(tiled_context, data_sessions, normalized_beamline)["secret"],
+        )
     except BaseException as exc:
         # Don't leave the new key or tokens reachable from the traceback.
-        api_key = api_key_info = None
         traceback.clear_frames(exc.__traceback__)
         scrub_credentials(exc)
         raise
@@ -527,20 +530,26 @@ def redact_tokens(text):
 
 def scrub_credentials(exc):
     """
-    Remove the Authorization header from HTTP requests kept on an exception
-    and its chain. The original exception is otherwise left unchanged.
+    Remove the Authorization header from HTTP requests kept on an exception,
+    its causes and contexts, and any redirects before the final response.
+    The original exception is otherwise left unchanged.
     """
-    seen = set()
-    while exc is not None and id(exc) not in seen:
+    stack, seen = [exc], set()
+    while stack:
+        exc = stack.pop()
+        if exc is None or id(exc) in seen:
+            continue
         seen.add(id(exc))
-        for obj in (exc, getattr(exc, "response", None)):
+        response = getattr(exc, "response", None)
+        history = response.history if isinstance(response, httpx2.Response) else []
+        for obj in (exc, response, *history):
             try:
                 request = getattr(obj, "request", None)
             except RuntimeError:  # httpx2 raises this when no request is set
                 request = None
             if isinstance(request, httpx2.Request):
                 request.headers.pop("Authorization", None)
-        exc = exc.__cause__ or exc.__context__
+        stack += [exc.__cause__, exc.__context__]
 
 
 def create_api_key(tiled_context, data_sessions, beamline):

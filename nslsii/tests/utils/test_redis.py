@@ -479,16 +479,66 @@ def _tiled_error(status):
 
 def _authorization_headers(exc):
     """All Authorization headers on requests kept anywhere on the exception chain."""
-    found = []
-    while exc is not None:
-        for obj in (exc, getattr(exc, "response", None)):
+    found, stack, seen = [], [exc], set()
+    while stack:
+        exc = stack.pop()
+        if exc is None or id(exc) in seen:
+            continue
+        seen.add(id(exc))
+        response = getattr(exc, "response", None)
+        history = response.history if isinstance(response, httpx2.Response) else []
+        for obj in (exc, response, *history):
             try:
                 request = getattr(obj, "request", None)
             except RuntimeError:
                 request = None
             if isinstance(request, httpx2.Request) and "Authorization" in request.headers:
                 found.append(request.headers["Authorization"])
-        exc = exc.__cause__ or exc.__context__
+        stack += [exc.__cause__, exc.__context__]
+    return found
+
+
+def _error_with_separate_context():
+    """An error whose context (a Tiled error) differs from its cause."""
+    try:
+        try:
+            raise _tiled_error(401)
+        except Exception:
+            raise ValueError("handling failed") from RuntimeError("cause")
+    except ValueError as exc:
+        return exc
+
+
+def _error_after_redirect():
+    """A Tiled error for a request that followed a same-origin redirect."""
+    first = httpx2.Request(
+        "GET", "https://tiled.example/a", headers={"Authorization": BEARER}
+    )
+    redirect = httpx2.Response(307, request=first, headers={"Location": "/b"})
+    final = httpx2.Request(
+        "GET", "https://tiled.example/b", headers={"Authorization": BEARER}
+    )
+    response = httpx2.Response(503, request=final, history=[redirect])
+    return httpx2.HTTPStatusError("error", request=final, response=response)
+
+
+def _frames_holding(exc, secret):
+    """Names of local variables in the traceback's frames that lead to secret.
+
+    Frames of this test module are skipped.
+    """
+    found, tb = [], exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if frame.f_code.co_filename == __file__:
+            tb = tb.tb_next
+            continue
+        found += [
+            f"{frame.f_code.co_name}.{name}"
+            for name, value in frame.f_locals.items()
+            if secret in repr(value)
+        ]
+        tb = tb.tb_next
     return found
 
 
@@ -503,8 +553,16 @@ def _authorization_headers(exc):
                 "GET", "https://tiled.example", headers={"Authorization": BEARER}
             ),
         ),
+        _error_with_separate_context,
+        _error_after_redirect,
     ],
-    ids=["client-error", "server-error", "network-error"],
+    ids=[
+        "client-error",
+        "server-error",
+        "network-error",
+        "separate-context",
+        "redirect-history",
+    ],
 )
 def test_scrub_credentials_removes_authorization(make_error):
     error = make_error()
@@ -762,10 +820,11 @@ def test_sync_experiment_leaves_acquisition_disabled_on_failure(sync_mocks, fail
         sync_mocks["md"] = _MetadataFailingOnActivation(_active_md())
         expected = redis.exceptions.ConnectionError
 
-    with pytest.raises(expected):
+    with pytest.raises(expected) as excinfo:
         _sync_mod.sync_experiment([654321], beamline="smi")
 
     _assert_unsynced(sync_mocks["md"])
+    assert _frames_holding(excinfo.value, "newsecret-key") == []
 
 
 def test_sync_experiment_keeps_experiment_when_validation_fails(sync_mocks):
