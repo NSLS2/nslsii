@@ -227,7 +227,6 @@ def unsync_experiment(
         redis_client=md_redis_client, prefix=md_redis_prefix(beamline, endstation)
     )
 
-    revoke_active_api_key(apikey_redis_client, normalized_beamline, endstation)
     data_sessions_deauthorized = md.get("data_sessions_authorized") or [
         "<no authorized data sessions>"
     ]
@@ -252,6 +251,19 @@ def unsync_experiment(
             },
         }
     )
+
+    # Revoked after the metadata is cleared, so a Tiled outage can't leave
+    # acquisition enabled.
+    try:
+        revoke_active_api_key(apikey_redis_client, normalized_beamline, endstation)
+    except Exception:
+        message = (
+            "Experiment unsynced, but the Tiled API key could not be revoked. "
+            "Re-run 'sync-experiment --unsync' when Tiled is available."
+        )
+        print(message)
+        logger.warning(message)
+        raise
 
     print(
         f"Deauthorized experiments with data sessions {', '.join(data_sessions_deauthorized)}\n"
