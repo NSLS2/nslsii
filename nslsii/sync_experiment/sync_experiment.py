@@ -27,6 +27,8 @@ facility_api_client = httpx2.Client(base_url="https://api.nsls2.bnl.gov")
 TILED_URI = "https://tiled.nsls2.bnl.gov"
 # Kept apart from Tiled's default cache dir to avoid overlap
 TILED_CACHE_DIR = Path.home() / ".cache" / "sync-experiment" / "tiled"
+# Kept apart from the metadata in db 0
+APIKEY_REDIS_DB = 14
 
 
 def sync_experiment(
@@ -88,7 +90,7 @@ def sync_experiment(
         endstation = endstation.lower()
     normalized_beamline = normalize_beamline(beamline)
 
-    apikey_redis_client = open_redis_client()
+    apikey_redis_client = open_redis_client(redis_db=APIKEY_REDIS_DB)
 
     print(f"\nWelcome to the {beamline.upper()} beamline at {facility.upper()}!\n")
     if endstation:
@@ -210,7 +212,7 @@ def unsync_experiment(
     if endstation:
         endstation = endstation.lower()
     normalized_beamline = normalize_beamline(beamline)
-    apikey_redis_client = open_redis_client()
+    apikey_redis_client = open_redis_client(redis_db=APIKEY_REDIS_DB)
 
     md_redis_client = open_redis_client()
 
@@ -551,7 +553,7 @@ def set_api_key(redis_client, beamline, endstation, api_key):
     """
     Use to set the active API key in Redis.
 
-    The active API key is stored with key:
+    The active API key is stored in Redis db APIKEY_REDIS_DB with key:
     <beamline tla>-<endstation acronym>-tiled-apikey
 
     """
@@ -566,7 +568,7 @@ def get_api_key(redis_client, beamline, endstation):
     """
     Use to get the active API key in Redis.
 
-    The active API key is stored with key:
+    The active API key is stored in Redis db APIKEY_REDIS_DB with key:
     <beamline tla>-<endstation acronym>-tiled-apikey
 
     """

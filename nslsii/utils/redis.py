@@ -62,8 +62,7 @@ def md_redis_prefix(beamline: str, endstation: str | None = None) -> str:
 
     ``sync-experiment`` writes metadata under this prefix and ``configure_base``
     reads it back, so both must derive it here. The ``-md-`` segment keeps
-    ``RedisJSONDict`` from scanning unrelated keys (e.g. the Tiled API key)
-    stored in the same database.
+    ``RedisJSONDict`` from scanning unrelated keys stored in the same database.
     """
     beamline = normalize_beamline(beamline)
     if endstation:
