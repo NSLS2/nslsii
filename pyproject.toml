@@ -46,7 +46,7 @@ dependencies = [
   "redis",
   "redis-json-dict",
   "requests",
-  "tiled>=0.2.14",
+  "tiled[minimal-client]>=0.2.14",
 ]
 dynamic = ["version"]
 
@@ -148,13 +148,6 @@ coverage = { cmd = "coverage run -m pytest -s -v && coverage report", default-en
 format = { cmd = "ruff format --force-exclude .", default-environment = "dev" }
 lint = { cmd = "ruff check --force-exclude .", default-environment = "dev" }
 test = { cmd = "pytest", default-environment = "dev" }
-
-[tool.pixi.feature.dev.dependencies]
-bluesky-tiled-plugins = ">=2.0.11,<3"
-tiled-server = ">=0.2.18,<0.3"
-greenlet = ">=3.5.6,<4"
-hdf5plugin = ">=7.1.0,<8"
-
 
 [tool.pixi.feature.py311.dependencies]
 python = "3.11.*"
