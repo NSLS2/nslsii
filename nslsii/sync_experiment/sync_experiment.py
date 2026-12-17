@@ -450,10 +450,12 @@ def create_tiled_context(api_key=None):
             )
     except BaseException as exc:
         # The caller never receives the context, so clean it up here.
-        close_tiled_context(context)
-        # Don't leave tokens reachable from the traceback, e.g. in IPython.
-        tokens = None
-        traceback.clear_frames(exc.__traceback__)
+        try:
+            close_tiled_context(context)
+        finally:
+            # Don't leave tokens reachable from the traceback, e.g. in IPython.
+            tokens = None
+            traceback.clear_frames(exc.__traceback__)
         raise
 
     return context, username
@@ -471,14 +473,20 @@ def close_tiled_context(tiled_context):
     try:
         tiled_context.logout()
     except Exception as exc:
-        print(
-            f"WARNING: Failed to log out of Tiled: {exc!r}",
-            file=sys.stderr,
-        )
-        logger.warning("Failed to log out of Tiled: %r", exc)
+        error = redact_tokens(repr(exc))
+        print(f"WARNING: Failed to log out of Tiled: {error}", file=sys.stderr)
+        logger.warning("Failed to log out of Tiled: %s", error)
     finally:
         tiled_context.http_client.auth = None
         tiled_context.close()
+
+
+# Tiled's logout errors include the request URL, with the ID token in id_token_hint.
+_TOKEN_PARAM = re.compile(r"([?&][^=&\s]*token[^=&\s]*=)[^&\s'\"]+", re.IGNORECASE)
+
+
+def redact_tokens(text):
+    return _TOKEN_PARAM.sub(r"\1<redacted>", text)
 
 
 def create_api_key(tiled_context, data_sessions, beamline):
