@@ -116,6 +116,9 @@ def sync_experiment(
         api_key = api_key_info["secret"]
         set_api_key(apikey_redis_client, normalized_beamline, endstation, api_key)
     except BaseException as exc:
+        # Don't leave the new key or tokens reachable from the traceback.
+        api_key = api_key_info = None
+        traceback.clear_frames(exc.__traceback__)
         scrub_credentials(exc)
         raise
     finally:
@@ -595,6 +598,9 @@ def revoke_active_api_key(redis_client, beamline, endstation):
         # A successful revocation or 404 means the key is unusable.
         set_api_key(redis_client, beamline, endstation, "")
         logger.info("Revoked and cleared the previous Tiled API key.")
+    except BaseException as exc:
+        scrub_credentials(exc)
+        raise
     finally:
         close_tiled_context(tiled_context)
 
