@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock, patch, mock_open
 
-import httpx
+import httpx2
 import pytest
 
 import sys
@@ -252,11 +252,11 @@ def test_retrieve_proposals_returns_cycles(commissioning, proposal_cycles, expec
 def test_revoke_active_api_key_clears_unusable_key():
     redis_client = MagicMock()
     tiled_context = MagicMock()
-    request = httpx.Request("GET", "https://tiled.example/auth/apikey")
-    tiled_context.which_api_key.side_effect = httpx.HTTPStatusError(
+    request = httpx2.Request("GET", "https://tiled.example/auth/apikey")
+    tiled_context.which_api_key.side_effect = httpx2.HTTPStatusError(
         "API key is no longer valid",
         request=request,
-        response=httpx.Response(401, request=request),
+        response=httpx2.Response(401, request=request),
     )
 
     with (
@@ -278,9 +278,9 @@ def test_revoke_active_api_key_clears_unusable_key():
 def test_revoke_active_api_key_retains_key_without_revoke_scope():
     redis_client = MagicMock()
     tiled_context = MagicMock()
-    request = httpx.Request("DELETE", "https://tiled.example/auth/apikey")
-    response = httpx.Response(401, request=request)
-    error = httpx.HTTPStatusError(
+    request = httpx2.Request("DELETE", "https://tiled.example/auth/apikey")
+    response = httpx2.Response(401, request=request)
+    error = httpx2.HTTPStatusError(
         "Not enough permissions", request=request, response=response
     )
 
@@ -291,7 +291,7 @@ def test_revoke_active_api_key_retains_key_without_revoke_scope():
         ),
         patch.object(_sync_mod, "revoke_api_key", side_effect=error),
         patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
-        pytest.raises(httpx.HTTPStatusError),
+        pytest.raises(httpx2.HTTPStatusError),
     ):
         _sync_mod.revoke_active_api_key(redis_client, "smi", None)
 
@@ -304,9 +304,9 @@ def test_revoke_active_api_key_retains_key_without_revoke_scope():
 def test_revoke_active_api_key_retains_key_on_server_error():
     redis_client = MagicMock()
     tiled_context = MagicMock()
-    request = httpx.Request("DELETE", "https://tiled.example/auth/apikey")
-    response = httpx.Response(503, request=request)
-    error = httpx.HTTPStatusError(
+    request = httpx2.Request("DELETE", "https://tiled.example/auth/apikey")
+    response = httpx2.Response(503, request=request)
+    error = httpx2.HTTPStatusError(
         "Tiled is unavailable", request=request, response=response
     )
 
@@ -317,7 +317,7 @@ def test_revoke_active_api_key_retains_key_on_server_error():
         ),
         patch.object(_sync_mod, "revoke_api_key", side_effect=error),
         patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
-        pytest.raises(httpx.HTTPStatusError),
+        pytest.raises(httpx2.HTTPStatusError),
     ):
         _sync_mod.revoke_active_api_key(redis_client, "smi", None)
 

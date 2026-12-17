@@ -1,6 +1,6 @@
 import argparse
 import importlib.metadata
-import httpx
+import httpx2
 import logging
 import os
 import re
@@ -23,7 +23,7 @@ from nslsii.utils import (
 
 logger = logging.getLogger(__name__)
 
-facility_api_client = httpx.Client(base_url="https://api.nsls2.bnl.gov")
+facility_api_client = httpx2.Client(base_url="https://api.nsls2.bnl.gov")
 TILED_URI = "https://tiled.nsls2.bnl.gov"
 # Kept apart from Tiled's default cache dir to avoid overlap
 TILED_CACHE_DIR = Path.home() / ".cache" / "sync-experiment" / "tiled"
@@ -526,8 +526,8 @@ def revoke_active_api_key(redis_client, beamline, endstation):
         # Tiled also uses 401 for missing scopes.
         try:
             tiled_context.which_api_key()
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == httpx.codes.UNAUTHORIZED:
+        except httpx2.HTTPStatusError as exc:
+            if exc.response.status_code == httpx2.codes.UNAUTHORIZED:
                 set_api_key(redis_client, beamline, endstation, "")
                 logger.info("Cleared invalid or expired Tiled API key.")
                 return
@@ -535,9 +535,9 @@ def revoke_active_api_key(redis_client, beamline, endstation):
 
         try:
             revoke_api_key(tiled_context)
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             # A 404 is already revoked; other failures may leave a valid key.
-            if exc.response.status_code != httpx.codes.NOT_FOUND:
+            if exc.response.status_code != httpx2.codes.NOT_FOUND:
                 raise
 
         # A successful revocation or 404 means the key is unusable.

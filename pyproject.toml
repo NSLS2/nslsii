@@ -25,7 +25,7 @@ dependencies = [
   "caproto",
   "databroker",
   "h5py",
-  "httpx",
+  "httpx2",
   "ipython",
   "ipywidgets",
   "matplotlib",
@@ -46,7 +46,7 @@ dependencies = [
   "redis",
   "redis-json-dict",
   "requests",
-  "tiled[minimal-client]>=0.2.14",
+  "tiled[minimal-client]>=0.2.21",
 ]
 dynamic = ["version"]
 
