@@ -130,7 +130,6 @@ def sync_experiment(
     activate_session = "pass-" + activate_proposal
     proposal = proposals[activate_proposal]
 
-    md["data_sessions_authorized"] = sorted(list(data_sessions))
     users = proposal.pop("users", None) or []
     pi_name = ""
     for user in users:
@@ -138,33 +137,38 @@ def sync_experiment(
             pi_name = (
                 f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
             )
-    md["data_session"] = activate_session  # e.g. "pass-123456"
-    md["username"] = username
-    md["start_datetime"] = datetime.now().isoformat()
-    # tiled-access-tags used by bluesky-tiled-writer, not saved to metadata
-    md["tiled_access_tags"] = [activate_session]
-    md["cycle"] = cycles[activate_proposal]
-    md["proposal"] = {
-        "proposal_id": proposal.get("proposal_id"),
-        "title": proposal.get("title"),
-        "type": proposal.get("type"),
-        "pi_name": pi_name,
+    new_md = {
+        "data_sessions_authorized": sorted(list(data_sessions)),
+        "data_session": activate_session,  # e.g. "pass-123456"
+        "username": username,
+        "start_datetime": datetime.now().isoformat(),
+        # tiled-access-tags used by bluesky-tiled-writer, not saved to metadata
+        "tiled_access_tags": [activate_session],
+        "cycle": cycles[activate_proposal],
+        "proposal": {
+            "proposal_id": proposal.get("proposal_id"),
+            "title": proposal.get("title"),
+            "type": proposal.get("type"),
+            "pi_name": pi_name,
+        },
     }
+    # One MULTI/EXEC transaction, so a failure can't leave a partial update
+    md.update(new_md)
 
     print(
-        f"Authorized experiments with data sessions {', '.join(md['data_sessions_authorized'])}\n"
+        f"Authorized experiments with data sessions {', '.join(new_md['data_sessions_authorized'])}\n"
     )
     print(
-        f"Activated experiment with data session {md['data_session']} by {md['username']}."
+        f"Activated experiment with data session {new_md['data_session']} by {new_md['username']}."
     )
     logger.info(
         "Synced experiment at beamline %s, endstation %s: authorized %s, "
         "activated %s, by %s.",
         beamline,
         endstation,
-        ", ".join(md["data_sessions_authorized"]),
-        md["data_session"],
-        md["username"],
+        ", ".join(new_md["data_sessions_authorized"]),
+        new_md["data_session"],
+        new_md["username"],
     )
 
     if verbose:
@@ -227,22 +231,27 @@ def unsync_experiment(
     data_sessions_deauthorized = md.get("data_sessions_authorized") or [
         "<no authorized data sessions>"
     ]
-    md["data_sessions_authorized"] = list()
     data_session = md.get("data_session") or "<no active data session>"
-    # data_session and cycle are removed rather than blanked,
-    # so that path providers refuse to acquire.
-    md.pop("data_session", None)
     username = md.get("username") or "<no current username>"
-    md["username"] = ""
-    md["start_datetime"] = ""
-    md["tiled_access_tags"] = list()
+    # data_session and cycle are removed rather than blanked,
+    # so that path providers refuse to acquire. Removed first, so a
+    # failure in the update below still leaves acquisition refused.
+    md.pop("data_session", None)
     md.pop("cycle", None)
-    md["proposal"] = {
-        "proposal_id": "",
-        "title": "",
-        "type": "",
-        "pi_name": "",
-    }
+    md.update(
+        {
+            "data_sessions_authorized": list(),
+            "username": "",
+            "start_datetime": "",
+            "tiled_access_tags": list(),
+            "proposal": {
+                "proposal_id": "",
+                "title": "",
+                "type": "",
+                "pi_name": "",
+            },
+        }
+    )
 
     print(
         f"Deauthorized experiments with data sessions {', '.join(data_sessions_deauthorized)}\n"
@@ -348,28 +357,32 @@ def switch_proposal(
             pi_name = (
                 f"{user.get('first_name', '')} {user.get('last_name', '')}".strip()
             )
-    md["data_session"] = activate_session  # e.g. "pass-123456"
-    md["username"] = username
-    md["start_datetime"] = datetime.now().isoformat()
-    # tiled-access-tags used by bluesky-tiled-writer, not saved to metadata
-    md["tiled_access_tags"] = [activate_session]
-    md["cycle"] = cycles[activate_proposal]
-    md["proposal"] = {
-        "proposal_id": proposal.get("proposal_id"),
-        "title": proposal.get("title"),
-        "type": proposal.get("type"),
-        "pi_name": pi_name,
+    new_md = {
+        "data_session": activate_session,  # e.g. "pass-123456"
+        "username": username,
+        "start_datetime": datetime.now().isoformat(),
+        # tiled-access-tags used by bluesky-tiled-writer, not saved to metadata
+        "tiled_access_tags": [activate_session],
+        "cycle": cycles[activate_proposal],
+        "proposal": {
+            "proposal_id": proposal.get("proposal_id"),
+            "title": proposal.get("title"),
+            "type": proposal.get("type"),
+            "pi_name": pi_name,
+        },
     }
+    # One MULTI/EXEC transaction, so a failure can't leave a partial update
+    md.update(new_md)
 
     print(
-        f"Switched to experiment with data session {md['data_session']} by {md['username']}."
+        f"Switched to experiment with data session {new_md['data_session']} by {new_md['username']}."
     )
     logger.info(
         "Switched experiment at beamline %s, endstation %s: activated %s, by %s.",
         beamline,
         endstation,
-        md["data_session"],
-        md["username"],
+        new_md["data_session"],
+        new_md["username"],
     )
 
     if verbose:
