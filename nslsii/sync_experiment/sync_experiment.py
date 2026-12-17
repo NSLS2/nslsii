@@ -109,9 +109,8 @@ def sync_experiment(
                 f"You do not have permissions to authorize all proposal IDs: {', '.join(proposal_ids)}"
             )
         proposals, cycles = retrieve_proposals(facility, beamline, proposal_ids)
-        revoke_active_api_key(
-            apikey_redis_client, normalized_beamline, endstation
-        )
+        # Acquisition stays off if anything below fails.
+        unsync_experiment(facility, beamline, endstation, verbose)
         api_key_info = create_api_key(tiled_context, data_sessions, normalized_beamline)
         api_key = api_key_info["secret"]
         set_api_key(apikey_redis_client, normalized_beamline, endstation, api_key)

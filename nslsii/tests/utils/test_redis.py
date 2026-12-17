@@ -565,7 +565,7 @@ def test_sync_experiment_scrubs_credentials_from_create_api_key_error(monkeypatc
             "retrieve_proposals",
             return_value=({"123456": {}}, {"123456": "2026-3"}),
         ),
-        patch.object(_sync_mod, "revoke_active_api_key"),
+        patch.object(_sync_mod, "unsync_experiment"),
         patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
         pytest.raises(httpx2.HTTPStatusError) as excinfo,
     ):
@@ -678,3 +678,101 @@ def test_unsync_experiment_retry_revokes_key(unsync_mocks, capsys):
     out = capsys.readouterr().out
     assert "could not be revoked" not in out
     assert "Deactivated experiment" in out
+
+
+# ---------------------------------------------------------------------------
+# sync_experiment: unsync the current experiment before rotating the API key
+# ---------------------------------------------------------------------------
+
+
+def _active_md():
+    return {
+        "data_sessions_authorized": ["pass-123456"],
+        "data_session": "pass-123456",
+        "cycle": "2026-3",
+        "username": "previoususer",
+        "start_datetime": "2026-12-17T12:00:00",
+        "tiled_access_tags": ["pass-123456"],
+        "proposal": {"proposal_id": "123456", "title": "t", "type": "GU", "pi_name": "p"},
+    }
+
+
+class _MetadataFailingOnActivation(dict):
+    """In-memory metadata whose write of a new active experiment fails."""
+
+    def update(self, d):
+        if "data_session" in d:
+            raise redis.exceptions.ConnectionError("Redis went away")
+        super().update(d)
+
+
+@pytest.fixture()
+def sync_mocks(monkeypatch):
+    """Patch sync_experiment's Tiled, nsls2api and Redis access; the real unsync runs."""
+    monkeypatch.delenv("BEAMLINE_ACRONYM", raising=False)
+    monkeypatch.delenv("ENDSTATION_ACRONYM", raising=False)
+    tiled_context = MagicMock()
+    tiled_context.create_api_key.return_value = {"secret": "newsecret-key"}
+    mocks = {"context": tiled_context, "md": _active_md()}
+    with (
+        patch.object(_sync_mod, "open_redis_client"),
+        patch.object(_sync_mod, "RedisJSONDict", side_effect=lambda **kw: mocks["md"]),
+        patch.object(
+            _sync_mod, "create_tiled_context", return_value=(tiled_context, "testuser")
+        ),
+        patch.object(
+            _sync_mod, "proposals_can_be_authorized", return_value=True
+        ) as mock_can_authorize,
+        patch.object(
+            _sync_mod,
+            "retrieve_proposals",
+            return_value=({"654321": {"proposal_id": "654321"}}, {"654321": "2026-3"}),
+        ),
+        # No stored key, so unsync has nothing to revoke.
+        patch.object(_sync_mod, "get_api_key", return_value=None),
+        patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
+    ):
+        mocks["can_authorize"] = mock_can_authorize
+        mocks["set_api_key"] = mock_set_api_key
+        yield mocks
+
+
+def test_sync_experiment_activates_new_experiment(sync_mocks):
+    _sync_mod.sync_experiment([654321], beamline="smi")
+
+    md = sync_mocks["md"]
+    assert md["data_session"] == "pass-654321"
+    assert md["data_sessions_authorized"] == ["pass-654321"]
+    assert md["username"] == "testuser"
+    sync_mocks["set_api_key"].assert_called_once_with(ANY, "smi", None, "newsecret-key")
+
+
+@pytest.mark.parametrize(
+    "failure", ["create-key", "store-key", "write-metadata"]
+)
+def test_sync_experiment_leaves_acquisition_disabled_on_failure(sync_mocks, failure):
+    """A failure after validation must not leave the old experiment active."""
+    if failure == "create-key":
+        sync_mocks["context"].create_api_key.side_effect = _tiled_error(503)
+        expected = httpx2.HTTPStatusError
+    elif failure == "store-key":
+        sync_mocks["set_api_key"].side_effect = redis.exceptions.ConnectionError()
+        expected = redis.exceptions.ConnectionError
+    else:
+        sync_mocks["md"] = _MetadataFailingOnActivation(_active_md())
+        expected = redis.exceptions.ConnectionError
+
+    with pytest.raises(expected):
+        _sync_mod.sync_experiment([654321], beamline="smi")
+
+    _assert_unsynced(sync_mocks["md"])
+
+
+def test_sync_experiment_keeps_experiment_when_validation_fails(sync_mocks):
+    sync_mocks["can_authorize"].return_value = False
+
+    with pytest.raises(ValueError, match="do not have permissions"):
+        _sync_mod.sync_experiment([654321], beamline="smi")
+
+    assert sync_mocks["md"] == _active_md()
+    sync_mocks["set_api_key"].assert_not_called()
