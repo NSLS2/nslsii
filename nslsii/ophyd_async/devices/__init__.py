@@ -1,3 +1,17 @@
+# ruff: noqa: E402
+from ophyd_async import __version__ as _ophyd_async_version
+from packaging.version import Version
+
+# pyproject.toml leaves ophyd-async unpinned, so the minimum version these devices are
+# built against is enforced here. With older versions they fail to import, fail at
+# construction, or describe their data incorrectly.
+_MIN_OPHYD_ASYNC_VERSION = "0.22"
+if Version(_ophyd_async_version) < Version(_MIN_OPHYD_ASYNC_VERSION):
+    raise ImportError(
+        f"nslsii.ophyd_async.devices requires ophyd-async>={_MIN_OPHYD_ASYNC_VERSION}, "
+        f"but ophyd-async {_ophyd_async_version} is installed"
+    )
+
 from .adcore import NDTimeSeriesIO, NDTimeSeriesNIO
 from .quadem import (
     ContAcqQuadEM,

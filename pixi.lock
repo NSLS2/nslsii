@@ -8959,7 +8959,7 @@ packages:
   - opentelemetry-exporter-otlp-proto-http
   - opentelemetry-sdk
   - ophyd
-  - ophyd-async[ca]>=0.22
+  - ophyd-async[ca]
   - packaging
   - pillow
   - psutil

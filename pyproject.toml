@@ -37,7 +37,9 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http",
   "opentelemetry-sdk",
   "ophyd",
-  "ophyd-async[ca]>=0.22",
+  # Unpinned so that nslsii never forces an ophyd-async upgrade on profiles with older devices;
+  # nslsii/ophyd_async/devices/__init__.py enforces the minimum version its devices need.
+  "ophyd-async[ca]",
   "packaging",
   "pillow",
   "psutil",
