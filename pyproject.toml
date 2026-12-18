@@ -37,6 +37,9 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http",
   "opentelemetry-sdk",
   "ophyd",
+  # Unpinned so that nslsii never forces an ophyd-async upgrade on profiles with older devices;
+  # nslsii/ophyd_async/devices/__init__.py enforces the minimum version its devices need.
+  "ophyd-async[ca]",
   "packaging",
   "pillow",
   "psutil",
@@ -48,9 +51,6 @@ dependencies = [
   "requests",
 ]
 dynamic = ["version"]
-
-[project.optional-dependencies]
-ophyd-async = ["ophyd-async[ca]>=0.22"]
 
 [dependency-groups]
 dev = [
@@ -145,7 +145,7 @@ platforms = ["linux-64"]
 python = ">=3.11,<3.15"
 
 [tool.pixi.pypi-dependencies]
-nslsii = { path = ".", editable = true, extras = ["ophyd-async"] }
+nslsii = { path = ".", editable = true }
 
 [tool.pixi.feature.dev.tasks]
 build = { cmd = "python -m build", default-environment = "dev" }

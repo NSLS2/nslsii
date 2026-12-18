@@ -76,18 +76,6 @@ def test_print_version_info_optional_packages(capsys: pytest.CaptureFixture[str]
 
 
 @pytest.mark.usefixtures("fake_packages")
-def test_print_version_info_without_ophyd_async(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # ophyd-async is installed only with the nslsii[ophyd-async] extra.
-    monkeypatch.setitem(sys.modules, "ophyd_async", None)
-    print_version_info()
-    out = capsys.readouterr().out
-    assert f"  {BOLD}ophyd_async{RESET}: {RED}not found{RESET}\n" in out
-    assert f"  {BOLD}tiled{RESET}: {BLUE}4.0.0{RESET}\n" in out
-
-
-@pytest.mark.usefixtures("fake_packages")
 def test_print_version_info_additional_packages(capsys: pytest.CaptureFixture[str]) -> None:
     print_version_info(
         additional_packages=["fake_with_version", "fake_no_version", "fake_missing"]
