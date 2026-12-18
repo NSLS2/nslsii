@@ -10,6 +10,7 @@ import appdirs
 from IPython import get_ipython
 
 from ._json_log import configure_bluesky_json_logging
+from .re_lock import RELockManager
 from ._tracing import configure_bluesky_tracing
 from .utils import get_beamline_env, git_info, md_redis_prefix, open_redis_client
 
@@ -51,6 +52,7 @@ def configure_base(
     redis_ssl=False,
     redis_db: int = 0,
     startup_dir=None,
+    enable_re_lock=False,
 ):
     """
     Perform base setup and instantiation of important objects.
@@ -126,6 +128,11 @@ def configure_base(
         Set the database index for the Redis connection. Defaults to 0.
     startup_dir : Path, optional
         None by default, path to the repository being used
+    enable_re_lock: bool, optional
+        if True, coordinate RunEngine access using a Redis-backed lock,
+        and expose the lock manager as ``lock_manager`` in the user namespace.
+        Default is False.
+
     Returns
     -------
     names : list
@@ -152,6 +159,8 @@ def configure_base(
     from bluesky import __version__ as bluesky_version
 
     if redis_url is None:
+        if enable_re_lock:
+            raise ValueError("enable_re_lock=True requires redis")
         md = {}
     else:
         from redis import Redis
@@ -179,6 +188,14 @@ def configure_base(
     else:
         RE = RunEngine(md, call_returns_result=call_returns_result)
         ns["RE"] = RE
+
+    # RunEngine currently only supports a single state hook. This avoids
+    # silently replacing an existing hook
+    if enable_re_lock and RE.state_hook is not None:
+        raise RuntimeError(
+            "Cannot enable RunEngine locking because RE.state_hook "
+            "is already configured."
+        )
 
     # Set up SupplementalData.
     # (This is a no-op until devices are added to it,
@@ -323,6 +340,11 @@ def configure_base(
     if startup_dir:
         ref, branch, dirty = git_info(startup_dir)
         RE.md['startup_git_metadata'] = {'ref': ref, 'branch': branch, 'dirty': dirty}
+
+    if enable_re_lock:
+        lock_manager = RELockManager(redis_client)
+        RE.state_hook = lock_manager.lock_state_hook
+        ns["lock_manager"] = lock_manager
 
     user_ns.update(ns)
     return list(ns)
