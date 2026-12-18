@@ -2,6 +2,37 @@
 Release History
 ***************
 
+v0.14.0 (upcoming)
+==================
+What's Changed
+..............
+* ``sync-experiment`` authenticates with Tiled (``https://tiled.nsls2.bnl.gov``) instead of LDAP, can authorize several proposals at once and activate one of them, switch the active proposal (``--switch``) and unsync the experiment (``--unsync``). Each sync creates a Tiled API key scoped to the authorized proposals and valid for 7 days, and revokes the previous one. Sync, switch and unsync are logged by the ``nslsii.sync_experiment.sync_experiment`` logger.
+
+**Breaking Changes**
+
+* RunEngine metadata in Redis is stored under a prefix derived from ``BEAMLINE_ACRONYM`` and ``ENDSTATION_ACRONYM`` (``<beamline>-md-`` or ``<beamline>-<endstation>-md-``, e.g. ``smi-opls-md-``), which ``sync-experiment`` writes and ``configure_base`` reads. ``configure_base`` no longer accepts ``redis_prefix`` and requires ``BEAMLINE_ACRONYM`` when using Redis metadata. See "Migrating existing metadata" below.
+* ``sync-experiment`` options: ``-p``/``--proposals`` takes one or more proposal IDs; ``-a``/``--activate`` selects the one to activate; ``-s`` is now ``--switch`` (previously ``--enable-ssl``); ``-d``/``--database`` and ``--enable-ssl`` are removed, as the Redis connection comes from the environment.
+* ``nslsii.sync_experiment``: ``switch_redis_proposal`` is replaced by ``switch_proposal``, ``unsync_experiment`` is added, ``validate_proposal`` is removed, and ``sync_experiment`` takes ``proposal_ids`` and ``activate_id`` instead of one proposal and no longer takes ``redis_db`` or ``redis_ssl``.
+* Unsync removes ``data_session`` and ``cycle`` from the metadata, so path providers refuse to acquire until a proposal is activated again.
+* The Tiled API key is stored in Redis database 14 under ``<beamline>-tiled-apikey`` or ``<beamline>-<endstation>-tiled-apikey``, apart from the metadata.
+* Requires ``tiled[minimal-client]>=0.2.21`` and ``httpx2`` instead of ``httpx``; no longer requires ``ldap3``. Beamline environments that pin an older ``tiled-client`` must raise the pin.
+
+**Migrating existing metadata**
+
+Metadata written by earlier versions is under no prefix, or under ``<endstation>-`` if ``redis_prefix`` or ``sync-experiment --endstation`` was used, and is not read by this version. To keep it, copy it to the new prefix once, before the first sync, connecting to the same Redis server and database as ``configure_base``:
+
+.. code-block:: python
+
+    from redis_json_dict import RedisJSONDict
+    from nslsii.utils import md_redis_prefix, open_redis_client
+
+    redis_client = open_redis_client()  # pass the same arguments as configure_base
+    old = RedisJSONDict(redis_client=redis_client, prefix="")  # or "<endstation>-"
+    new = RedisJSONDict(redis_client=redis_client, prefix=md_redis_prefix("smi", "opls"))
+    new.update(dict(old))
+
+Check ``dict(old)`` first: with no prefix it holds every key in the database. Then run ``sync-experiment`` to set the experiment keys (``data_session``, ``proposal``, ``cycle`` and so on).
+
 v0.13.1 (2026-11-25)
 ====================
 What's Changed
