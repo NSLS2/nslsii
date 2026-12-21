@@ -191,10 +191,7 @@ class BeckhoffEK9000Status(StandardReadable):
             self.day_of_mfg = epics_signal_r(int, f"{prefix}DayOfMfg")
             self.month_of_mfg = epics_signal_r(int, f"{prefix}MonthOfMfg")
             self.year_of_mfg = epics_signal_r(int, f"{prefix}YearOfMfg")
-            # WatchdogExpTime reads back the same coupler register that WatchdogTime writes
-            self.watchdog_time = epics_signal_rw(
-                int, read_pv=f"{prefix}WatchdogExpTime", write_pv=f"{prefix}WatchdogTime"
-            )
+            self.watchdog_time = epics_signal_rw(int, f"{prefix}WatchdogTime")
             self.watchdog_type = epics_signal_rw(int, f"{prefix}WatchdogType")
             self.fallback_mode = epics_signal_rw(int, f"{prefix}FallbackMode")
             self.write_lock = epics_signal_rw(int, f"{prefix}WriteLock")

@@ -44,7 +44,7 @@ async def test_pv_names_follow_elio_standard():
         gpio.terminals[6].channels[4].value: "XF:31ID1-ES{GPIO:1_6}T:Ch4-I",
         gpio.terminals[1].channels[1].description: "XF:31ID1-ES{GPIO:1_1}AI:Ch1-I.DESC",
         gpio.coupler.ebus_status: "XF:31ID1-ES{GPIO:1}:EbusStatus",
-        gpio.coupler.watchdog_time: "XF:31ID1-ES{GPIO:1}:WatchdogExpTime",
+        gpio.coupler.watchdog_time: "XF:31ID1-ES{GPIO:1}:WatchdogTime",
     }
     for signal, pv in expected.items():
         assert signal.source == f"mock+ca://{pv}"
@@ -74,9 +74,6 @@ async def test_read_and_set():
 def test_mapping_terminals_and_invalid_model():
     gpio = BeckhoffGPIO("XF:TEST", "GPIO:2", {4: "EL1124"}, name="gpio")
     assert gpio.terminals[4].channels[4].value.source == "ca://XF:TEST{GPIO:2_4}DI:Ch4-Sts"
-    watchdog_backend = gpio.coupler.watchdog_time._connector.backend
-    assert watchdog_backend.read_pv == "XF:TEST{GPIO:2}:WatchdogExpTime"
-    assert watchdog_backend.write_pv == "XF:TEST{GPIO:2}:WatchdogTime"
     with pytest.raises(ValueError, match="Unsupported Beckhoff terminal model"):
         BeckhoffGPIO("XF:TEST", "GPIO:2", {1: "EL9999"})
 
