@@ -14,6 +14,7 @@ IOC_CONFIG = {
         {"POS": 1, "MODEL": "EL3068"},
         {"POS": 2, "MODEL": "EL4008"},
         {"POS": 3, "MODEL": "EL1808"},
+        {"POS": 4, "MODEL": "EL3202"},
         {"POS": 5, "MODEL": "EL2798"},
         {"POS": 6, "MODEL": "EL3314"},
         {"POS": 7, "MODEL": "EL9505"},
@@ -31,12 +32,14 @@ async def make_gpio() -> BeckhoffGPIO:
 @pytest.mark.asyncio
 async def test_pv_names_follow_elio_standard():
     gpio = await make_gpio()
-    assert set(gpio.terminals) == {1, 2, 3, 5, 6, 7}
+    assert set(gpio.terminals) == {1, 2, 3, 4, 5, 6, 7}
+    assert len(gpio.terminals[4].channels) == 2
     assert len(gpio.terminals[7].channels) == 2
     expected = {
         gpio.terminals[1].channels[8].value: "XF:31ID1-ES{GPIO:1_1}AI:Ch8-I",
         gpio.terminals[2].channels[1].value: "XF:31ID1-ES{GPIO:1_2}AO:Ch1-SP",
         gpio.terminals[3].channels[2].value: "XF:31ID1-ES{GPIO:1_3}DI:Ch2-Sts",
+        gpio.terminals[4].channels[2].value: "XF:31ID1-ES{GPIO:1_4}T:Ch2-I",
         gpio.terminals[5].channels[3].value: "XF:31ID1-ES{GPIO:1_5}Rly:Ch3-Cmd",
         gpio.terminals[6].channels[4].value: "XF:31ID1-ES{GPIO:1_6}T:Ch4-I",
         gpio.terminals[1].channels[1].description: "XF:31ID1-ES{GPIO:1_1}AI:Ch1-I.DESC",

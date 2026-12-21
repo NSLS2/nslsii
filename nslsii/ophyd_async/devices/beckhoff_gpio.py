@@ -120,6 +120,8 @@ class BeckhoffTerminalModel(StrEnum):
     EL3068 = "EL3068"
     EL3154 = "EL3154"
     EL3164 = "EL3164"
+    EL3202 = "EL3202"
+    EL3214 = "EL3214"
     EL3314 = "EL3314"
     EL3318 = "EL3318"
     EL4008 = "EL4008"
@@ -141,6 +143,8 @@ _TERMINAL_MODELS: dict[BeckhoffTerminalModel, tuple[type[BeckhoffChannel], int]]
     BeckhoffTerminalModel.EL3068: (BeckhoffAnalogInput, 8),
     BeckhoffTerminalModel.EL3154: (BeckhoffAnalogInput, 4),
     BeckhoffTerminalModel.EL3164: (BeckhoffAnalogInput, 4),
+    BeckhoffTerminalModel.EL3202: (BeckhoffTempInput, 2),
+    BeckhoffTerminalModel.EL3214: (BeckhoffTempInput, 4),
     BeckhoffTerminalModel.EL3314: (BeckhoffTempInput, 4),
     BeckhoffTerminalModel.EL3318: (BeckhoffTempInput, 8),
     BeckhoffTerminalModel.EL4008: (BeckhoffAnalogOutput, 8),
