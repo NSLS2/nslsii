@@ -1,3 +1,18 @@
+# ruff: noqa: E402
+from ophyd_async import __version__ as _ophyd_async_version
+from packaging.version import Version
+
+# pyproject.toml leaves ophyd-async unpinned, so the minimum version these devices are
+# built against is enforced here. With older versions they fail to import, fail at
+# construction, or describe their data incorrectly.
+_MIN_OPHYD_ASYNC_VERSION = "0.22"
+if Version(_ophyd_async_version) < Version(_MIN_OPHYD_ASYNC_VERSION):
+    raise ImportError(
+        f"nslsii.ophyd_async.devices requires ophyd-async>={_MIN_OPHYD_ASYNC_VERSION}, "
+        f"but ophyd-async {_ophyd_async_version} is installed"
+    )
+
+from .adcore import NDTimeSeriesIO, NDTimeSeriesNIO
 from .beckhoff_gpio import (
     BeckhoffAnalogInput,
     BeckhoffAnalogOutput,
@@ -12,13 +27,42 @@ from .beckhoff_gpio import (
     BeckhoffTerminalModel,
     BeckhoffTempInput,
 )
+from .quadem import (
+    ContAcqQuadEM,
+    QuadEM,
+    QuadEMAcquireLogic,
+    QuadEMBlockMeansDataLogic,
+    QuadEMBlockStatsIO,
+    QuadEMContAcqAcquireLogic,
+    QuadEMContAcqTriggerLogic,
+    QuadEMDriverIO,
+    QuadEMGeometry,
+    QuadEMInternalTriggerLogic,
+    QuadEMStatisticsDataLogic,
+    QuadEMStatsIO,
+    QUADEM_TIME_SERIES_CHANNELS,
+)
+from .motors import (
+    AxisSuffix,
+    Encoder,
+    KBMirror,
+    MotorizedStage,
+    XYPitchRollYawStage,
+    XYPitchStage,
+    XYStage,
+    XYThetaStage,
+    XYZPitchRollYawStage,
+    XYZStage,
+    XYZThetaStage,
+    XZStage,
+    YZStage,
+)
 from .machine import (
     MockStorageRing,
     NSLS2MasterShutterPermit,
     NSLS2OpsMode,
     NSLS2StorageRing,
 )
-from .motors import MotorizedStage, XYStage, XYZStage, XZStage, YZStage
 from .shutter import (
     InterlockAcknowledge,
     MockShutter,
@@ -29,11 +73,18 @@ from .shutter import (
 from .slits import SlitCenter, SlitGap, Slits, move_slits
 from .rbd9103 import (
     RBD9103,
-    RBD9103Range,
-    RBD9103Input,
-    RBD9103SamplingMode,
-    RBD9103InRangeState,
     RBD9103Filter,
+    RBD9103InRangeState,
+    RBD9103Input,
+    RBD9103Range,
+    RBD9103SamplingMode,
+)
+from .eurotherm3k import (
+    Eurotherm3k,
+    Eurotherm3kLoop,
+    Eurotherm3kControlMode,
+    Eurotherm3kOnOff,
+    Eurotherm3kRampRateUnit,
 )
 from .xspress3 import (
     Xspress3AcquireLogic,
@@ -66,6 +117,24 @@ __all__ = [
     "BeckhoffTerminal",
     "BeckhoffTerminalModel",
     "BeckhoffTempInput",
+    "NDTimeSeriesIO",
+    "NDTimeSeriesNIO",
+    "ContAcqQuadEM",
+    "QuadEM",
+    "QuadEMAcquireLogic",
+    "QuadEMBlockMeansDataLogic",
+    "QuadEMBlockStatsIO",
+    "QuadEMContAcqAcquireLogic",
+    "QuadEMContAcqTriggerLogic",
+    "QuadEMDriverIO",
+    "QuadEMGeometry",
+    "QuadEMInternalTriggerLogic",
+    "QuadEMStatisticsDataLogic",
+    "QuadEMStatsIO",
+    "QUADEM_TIME_SERIES_CHANNELS",
+    "AxisSuffix",
+    "Encoder",
+    "KBMirror",
     "InterlockAcknowledge",
     "MockShutter",
     "PPSShutter",
@@ -76,8 +145,13 @@ __all__ = [
     "NSLS2OpsMode",
     "NSLS2StorageRing",
     "MotorizedStage",
+    "XYPitchRollYawStage",
+    "XYPitchStage",
     "XYStage",
+    "XYThetaStage",
+    "XYZPitchRollYawStage",
     "XYZStage",
+    "XYZThetaStage",
     "XZStage",
     "YZStage",
     "SlitCenter",
@@ -85,11 +159,16 @@ __all__ = [
     "Slits",
     "move_slits",
     "RBD9103",
-    "RBD9103Range",
-    "RBD9103Input",
-    "RBD9103SamplingMode",
-    "RBD9103InRangeState",
     "RBD9103Filter",
+    "RBD9103InRangeState",
+    "RBD9103Input",
+    "RBD9103Range",
+    "RBD9103SamplingMode",
+    "Eurotherm3k",
+    "Eurotherm3kLoop",
+    "Eurotherm3kControlMode",
+    "Eurotherm3kOnOff",
+    "Eurotherm3kRampRateUnit",
     "Xspress3AcquireLogic",
     "Xspress3Channel",
     "Xspress3Detector",

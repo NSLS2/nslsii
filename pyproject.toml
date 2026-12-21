@@ -25,17 +25,20 @@ dependencies = [
   "caproto",
   "databroker",
   "h5py",
-  "httpx",
+  "httpx2",
   "ipython",
   "ipywidgets",
-  "ldap3",
   "matplotlib",
   "msgpack>=1.0.0",
   "msgpack-numpy",
   "numpy",
   "opencv-python",
+  "opentelemetry-exporter-otlp-proto-http",
+  "opentelemetry-sdk",
   "ophyd",
-  "ophyd-async[ca]>=0.21.4",
+  # Unpinned so that nslsii never forces an ophyd-async upgrade on profiles with older devices;
+  # nslsii/ophyd_async/devices/__init__.py enforces the minimum version its devices need.
+  "ophyd-async[ca]",
   "packaging",
   "pillow",
   "psutil",
@@ -45,6 +48,7 @@ dependencies = [
   "redis",
   "redis-json-dict",
   "requests",
+  "tiled[minimal-client]>=0.2.21",
 ]
 dynamic = ["version"]
 
@@ -61,6 +65,10 @@ dev = [
   "ipython",
   "matplotlib",
   "numpydoc",
+  # 1.46.0 made get_logger()'s optional arguments keyword-only, but fastapi 0.165.1's
+  # native telemetry still passes them positionally, so the tiled test server never
+  # becomes ready. Drop this once fastapi is fixed.
+  "opentelemetry-api<1.46",
   "pims",
   "pre-commit",
   "pytest",
@@ -146,13 +154,6 @@ coverage = { cmd = "coverage run -m pytest -s -v && coverage report", default-en
 format = { cmd = "ruff format --force-exclude .", default-environment = "dev" }
 lint = { cmd = "ruff check --force-exclude .", default-environment = "dev" }
 test = { cmd = "pytest", default-environment = "dev" }
-
-[tool.pixi.feature.dev.dependencies]
-bluesky-tiled-plugins = ">=2.0.11,<3"
-tiled-server = ">=0.2.18,<0.3"
-greenlet = ">=3.5.6,<4"
-hdf5plugin = ">=7.1.0,<8"
-
 
 [tool.pixi.feature.py311.dependencies]
 python = "3.11.*"
