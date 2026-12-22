@@ -13,6 +13,20 @@ if Version(_ophyd_async_version) < Version(_MIN_OPHYD_ASYNC_VERSION):
     )
 
 from .adcore import NDTimeSeriesIO, NDTimeSeriesNIO
+from .beckhoff_gpio import (
+    BeckhoffAnalogInput,
+    BeckhoffAnalogOutput,
+    BeckhoffChannel,
+    BeckhoffChannelKind,
+    BeckhoffDigitalInput,
+    BeckhoffDigitalOutput,
+    BeckhoffEK9000Status,
+    BeckhoffGPIO,
+    BeckhoffRelayOutput,
+    BeckhoffTerminal,
+    BeckhoffTerminalModel,
+    BeckhoffTempInput,
+)
 from .quadem import (
     ContAcqQuadEM,
     QuadEM,
@@ -91,6 +105,18 @@ from .xspress3 import (
 
 
 __all__ = [
+    "BeckhoffAnalogInput",
+    "BeckhoffAnalogOutput",
+    "BeckhoffChannel",
+    "BeckhoffChannelKind",
+    "BeckhoffDigitalInput",
+    "BeckhoffDigitalOutput",
+    "BeckhoffEK9000Status",
+    "BeckhoffGPIO",
+    "BeckhoffRelayOutput",
+    "BeckhoffTerminal",
+    "BeckhoffTerminalModel",
+    "BeckhoffTempInput",
     "NDTimeSeriesIO",
     "NDTimeSeriesNIO",
     "ContAcqQuadEM",
