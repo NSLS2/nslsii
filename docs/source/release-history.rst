@@ -6,6 +6,7 @@ v0.14.0 (upcoming)
 ==================
 What's Changed
 ..............
+* Add ``nslsii.ophyd_async.devices.SR570``, an ophyd-async device for the SRS SR570 current preamplifier IOC deployed by the ``nsls2.ioc_deploy`` ``sr570`` role.
 * ``sync-experiment`` authenticates with Tiled (``https://tiled.nsls2.bnl.gov``) instead of LDAP, can authorize several proposals at once and activate one of them, switch the active proposal (``--switch``) and unsync the experiment (``--unsync``). Each sync creates a Tiled API key scoped to the authorized proposals and valid for 7 days, and revokes the previous one. Sync, switch and unsync are logged by the ``nslsii.sync_experiment.sync_experiment`` logger.
 
 **Breaking Changes**
