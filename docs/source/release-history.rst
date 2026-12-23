@@ -2,11 +2,15 @@
 Release History
 ***************
 
-v0.14.0 (upcoming)
-==================
+v0.14.0 (2026-12-23)
+====================
 What's Changed
 ..............
 * Add ``nslsii.ophyd_async.devices.SR570``, an ophyd-async device for the SRS SR570 current preamplifier IOC deployed by the ``nsls2.ioc_deploy`` ``sr570`` role.
+* ``Eurotherm3k`` supports Eurotherm 3000-series temperature controllers. A paused temperature move holds at the current readback and restores the target on resume (https://github.com/NSLS2/nslsii/pull/264).
+* ``MotorizedStage`` now supports read-only ``Encoder`` axes: reading the stage includes their positions, but moving the stage does not command them (https://github.com/NSLS2/nslsii/pull/341).
+* ``QuadEM`` reads selected electrometer statistics on each trigger; ``ContAcqQuadEM`` reports per-channel means for one block per trigger without interrupting continuous acquisition (https://github.com/NSLS2/nslsii/pull/268).
+* ``BeckhoffGPIO`` supports EK9000 couplers with digital, analog, relay, and temperature terminals on the NSLS-II ``elio`` IOC (https://github.com/NSLS2/nslsii/pull/329).
 * ``sync-experiment`` authenticates with Tiled (``https://tiled.nsls2.bnl.gov``) instead of LDAP, can authorize several proposals at once and activate one of them, switch the active proposal (``--switch``) and unsync the experiment (``--unsync``). Each sync creates a Tiled API key scoped to the authorized proposals and valid for 7 days, and revokes the previous one. Sync, switch and unsync are logged by the ``nslsii.sync_experiment.sync_experiment`` logger.
 
 **Breaking Changes**
@@ -15,9 +19,10 @@ What's Changed
 * ``sync-experiment`` options: ``-p``/``--proposals`` takes one or more proposal IDs; ``-a``/``--activate`` selects the one to activate; ``-s`` is now ``--switch`` (previously ``--enable-ssl``); ``-d``/``--database`` and ``--enable-ssl`` are removed. Sync, switch and unsync read Redis services from ``/etc/bluesky/bluesky_redis_config.toml`` (override with ``BLUESKY_REDIS_CONFIG_PATH``). An unlisted endstation uses the default endpoint but keeps its own keys.
 * Profiles can opt into the same metadata service with ``configure_base(user_ns, use_redis=True)``. Passing ``redis_url`` selects a direct host instead. Use ``open_redis_service()`` for managed metadata; ``open_redis_client`` now requires a host; ``redis_location`` and hostname guessing are removed. Pass a host to specify a port, TLS or database directly.
 * ``nslsii.sync_experiment``: ``switch_redis_proposal`` is replaced by ``switch_proposal``, ``unsync_experiment`` is added, ``validate_proposal`` is removed, and ``sync_experiment`` takes ``proposal_ids`` and ``activate_id`` instead of one proposal and no longer takes ``redis_db`` or ``redis_ssl``.
-* Unsync removes ``data_session`` and ``cycle`` from the metadata, so path providers refuse to acquire until a proposal is activated again.
+* Unsync clears ``data_session`` and ``cycle`` before revoking the Tiled key, so path providers refuse acquisition even if revocation fails. If it fails, resolve the error and rerun ``sync-experiment --unsync`` for the same endstation.
 * The Tiled API key is stored under ``<beamline>-tiled-apikey`` or ``<beamline>-<endstation>-tiled-apikey`` in the configured ``apikey`` database. The deployment defaults are 0 for ``metadata`` and 14 for ``apikey``. An installed TOML specifying 15 still selects 15; the client does not migrate keys or reinterpret database numbers.
 * Requires ``tiled[minimal-client]>=0.2.21`` and ``httpx2`` instead of ``httpx``; no longer requires ``ldap3``. Beamline environments that pin an older ``tiled-client`` must raise the pin.
+* Importing ``nslsii.ophyd_async.devices`` requires ``ophyd-async>=0.22``. Profiles that do not import these devices can keep an older ``ophyd-async`` pin when upgrading ``nslsii`` (https://github.com/NSLS2/nslsii/pull/342).
 
 **Migrating existing metadata**
 
@@ -35,6 +40,9 @@ Metadata written by earlier versions is under no prefix, or under ``<endstation>
     new.update(dict(old))
 
 Check ``dict(old)`` first: with no prefix it holds every key in the database. Then run ``sync-experiment`` to set the experiment keys (``data_session``, ``proposal``, ``cycle`` and so on).
+
+**Full Changelog**: https://github.com/NSLS2/nslsii/compare/v0.13.1...v0.14.0
+
 
 v0.13.1 (2026-11-25)
 ====================
