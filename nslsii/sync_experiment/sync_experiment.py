@@ -17,7 +17,7 @@ from nslsii.utils import (
     get_beamline_env,
     md_redis_prefix,
     normalize_beamline,
-    open_redis_client,
+    open_redis_service,
 )
 
 
@@ -27,8 +27,14 @@ facility_api_client = httpx2.Client(base_url="https://api.nsls2.bnl.gov")
 TILED_URI = "https://tiled.nsls2.bnl.gov"
 # Kept apart from Tiled's default cache dir to avoid overlap
 TILED_CACHE_DIR = Path.home() / ".cache" / "sync-experiment" / "tiled"
-# Kept apart from the metadata in db 0
-APIKEY_REDIS_DB = 14
+
+
+def _open_metadata(beamline, endstation, verbose):
+    client = open_redis_service(service="metadata", endstation=endstation)
+    prefix = md_redis_prefix(beamline, endstation)
+    if verbose:
+        print(f"Redis metadata prefix: {prefix}")
+    return RedisJSONDict(redis_client=client, prefix=prefix)
 
 
 def sync_experiment(
@@ -90,7 +96,7 @@ def sync_experiment(
         endstation = endstation.lower()
     normalized_beamline = normalize_beamline(beamline)
 
-    apikey_redis_client = open_redis_client(redis_db=APIKEY_REDIS_DB)
+    apikey_redis_client = open_redis_service(service="apikey", endstation=endstation)
 
     print(f"\nWelcome to the {beamline.upper()} beamline at {facility.upper()}!\n")
     if endstation:
@@ -126,14 +132,7 @@ def sync_experiment(
     finally:
         close_tiled_context(tiled_context)
 
-    md_redis_client = open_redis_client()
-
-    if verbose:
-        print(f"Redis connection info: {md_redis_client.client().connection}")
-
-    md = RedisJSONDict(
-        redis_client=md_redis_client, prefix=md_redis_prefix(beamline, endstation)
-    )
+    md = _open_metadata(beamline, endstation, verbose)
 
     activate_session = "pass-" + activate_proposal
     proposal = proposals[activate_proposal]
@@ -224,16 +223,8 @@ def unsync_experiment(
     if endstation:
         endstation = endstation.lower()
     normalized_beamline = normalize_beamline(beamline)
-    apikey_redis_client = open_redis_client(redis_db=APIKEY_REDIS_DB)
 
-    md_redis_client = open_redis_client()
-
-    if verbose:
-        print(f"Redis connection info: {md_redis_client.client().connection}")
-
-    md = RedisJSONDict(
-        redis_client=md_redis_client, prefix=md_redis_prefix(beamline, endstation)
-    )
+    md = _open_metadata(beamline, endstation, verbose)
 
     data_sessions_deauthorized = md.get("data_sessions_authorized") or [
         "<no authorized data sessions>"
@@ -260,14 +251,14 @@ def unsync_experiment(
         }
     )
 
-    # Revoked after the metadata is cleared, so a Tiled outage can't leave
-    # acquisition enabled.
+    # Neither Redis configuration nor Tiled availability should gate deactivation.
     try:
+        apikey_redis_client = open_redis_service(service="apikey", endstation=endstation)
         revoke_active_api_key(apikey_redis_client, normalized_beamline, endstation)
     except Exception:
         message = (
             "Experiment unsynced, but the Tiled API key could not be revoked. "
-            "Re-run 'sync-experiment --unsync' when Tiled is available."
+            "Resolve the error and re-run 'sync-experiment --unsync' for the same endstation."
         )
         print(message)
         logger.warning(message)
@@ -338,14 +329,7 @@ def switch_proposal(
         endstation = endstation.lower()
     username = username or input("Enter your username: ")
 
-    md_redis_client = open_redis_client()
-
-    if verbose:
-        print(f"Redis connection info: {md_redis_client.client().connection}")
-
-    md = RedisJSONDict(
-        redis_client=md_redis_client, prefix=md_redis_prefix(beamline, endstation)
-    )
+    md = _open_metadata(beamline, endstation, verbose)
 
     activate_proposal = str(proposal_id)
     activate_session = "pass-" + activate_proposal
@@ -617,7 +601,7 @@ def set_api_key(redis_client, beamline, endstation, api_key):
     """
     Use to set the active API key in Redis.
 
-    The active API key is stored in Redis db APIKEY_REDIS_DB with key:
+    The active API key is stored in the configured apikey service with key:
     <beamline tla>-<endstation acronym>-tiled-apikey
 
     """
@@ -632,7 +616,7 @@ def get_api_key(redis_client, beamline, endstation):
     """
     Use to get the active API key in Redis.
 
-    The active API key is stored in Redis db APIKEY_REDIS_DB with key:
+    The active API key is stored in the configured apikey service with key:
     <beamline tla>-<endstation acronym>-tiled-apikey
 
     """

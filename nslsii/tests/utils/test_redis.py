@@ -1,6 +1,8 @@
 """Tests for redis-related parameter changes in utils, __init__, and sync_experiment."""
 
-from unittest.mock import ANY, MagicMock, patch, mock_open
+from collections import defaultdict
+import tomllib
+from unittest.mock import ANY, MagicMock, patch
 
 import httpx2
 import pytest
@@ -10,7 +12,7 @@ from tiled.client.utils import handle_error
 import sys
 
 import nslsii
-from nslsii.utils.redis import open_redis_client
+from nslsii.utils import open_redis_client, open_redis_service
 from nslsii.sync_experiment.sync_experiment import switch_proposal
 
 # The __init__.py of nslsii.sync_experiment re-exports a function called
@@ -24,30 +26,105 @@ _sync_mod = sys.modules["nslsii.sync_experiment.sync_experiment"]
 # ---------------------------------------------------------------------------
 
 
-@patch("nslsii.utils.redis.os.getenv", return_value=None)
-@patch("nslsii.utils.redis.socket.gethostname", return_value="xf12id1-ws1")
-@patch("nslsii.utils.redis.Redis")
-def test_open_redis_client_uses_redis_location_for_ssl(
-    mock_redis, mock_hostname, mock_getenv
-):
-    """redis_location should override hostname-based lookup when using SSL."""
-    # "opls" matches "xf12id1-opls-redis1.nsls2.bnl.gov" in redis_hosts
-    with patch("builtins.open", mock_open(read_data="secret")):
-        open_redis_client(redis_ssl=True, redis_location="opls")
+@pytest.fixture
+def managed_config(tmp_path, monkeypatch):
+    cfg = tmp_path / "redis.toml"
+    monkeypatch.setenv("BLUESKY_REDIS_CONFIG_PATH", str(cfg))
+    monkeypatch.delenv("ENDSTATION_ACRONYM", raising=False)
+    monkeypatch.setenv("REDIS_HOST", "legacy")
+    monkeypatch.setenv("REDIS_PORT", "7777")
+    monkeypatch.setenv("REDIS_PASSWORD", "dummy-legacy")
+    monkeypatch.setenv("REDIS_SECRET_FILE", str(tmp_path / "missing"))
+    (tmp_path / "default.secret").write_text("dummy-primary\n")
+    (tmp_path / "opls.secret").write_text("dummy-opls \r\n")
+    sections = []
+    for station, service, host, port, db, tls in (
+        ("default", "metadata", "primary", 6380, 0, "false"),
+        ("default", "apikey", "primary", 6380, 14, "true"),
+        ("opls", "metadata", "named", 6381, 4, "true"),
+        ("opls", "apikey", "named", 6382, 9, "true"),
+    ):
+        sections.append(
+            f'[redis.{station}.{service}]\nhost = "{host}"\nport = {port}\ndb = {db}\n'
+            f'ssl = {tls}\npassword_file = "{tmp_path}/{station}.secret"\n'
+        )
+    cfg.write_text("\n".join(sections))
+    return cfg
 
-    call_kwargs = mock_redis.call_args[1]
-    assert "opls" in call_kwargs["host"]
-    assert call_kwargs["ssl"] is True
+
+@pytest.mark.parametrize("station,env", [("OPLS", "conflict"), (None, "OPLS"), ("", "OPLS")])
+@pytest.mark.parametrize("service,port,db", [("metadata", 6381, 4), ("apikey", 6382, 9)])
+def test_managed_named_station(managed_config, monkeypatch, station, env, service, port, db):
+    monkeypatch.setenv("ENDSTATION_ACRONYM", env)
+    with patch("nslsii.utils.redis.Redis") as make:
+        open_redis_service(service=service, endstation=station)
+    make.assert_called_once_with(host="named", port=port, ssl=True, db=db, password="dummy-opls ")
 
 
-@patch("nslsii.utils.redis.os.getenv", return_value=None)
-@patch("nslsii.utils.redis.Redis")
-def test_open_redis_client_passes_redis_db(mock_redis, mock_getenv):
-    """redis_db should be forwarded to the Redis constructor."""
-    open_redis_client(redis_url="localhost", redis_db=3)
+@pytest.mark.parametrize("station", [None, "", "unlisted"])
+def test_managed_default_station(managed_config, station):
+    with patch("nslsii.utils.redis.Redis") as make:
+        open_redis_service(endstation=station)
+    make.assert_called_once_with(host="primary", port=6380, ssl=False, db=0, password="dummy-primary")
 
-    call_kwargs = mock_redis.call_args[1]
-    assert call_kwargs["db"] == 3
+
+@pytest.mark.parametrize("failure,error", [
+    ("missing-config", FileNotFoundError), ("malformed", tomllib.TOMLDecodeError),
+    ("missing-password", FileNotFoundError), ("missing-service", KeyError), ("missing-field", KeyError),
+])
+def test_managed_failures_do_not_fall_back(managed_config, failure, error, capsys, caplog):
+    if failure == "missing-config":
+        managed_config.unlink()
+    elif failure == "malformed":
+        managed_config.write_text("[redis\n")
+    elif failure == "missing-password":
+        managed_config.with_name("opls.secret").unlink()
+    elif failure == "missing-service":
+        managed_config.write_text(managed_config.read_text().partition("[redis.opls.apikey]")[0])
+    else:
+        managed_config.write_text(managed_config.read_text().replace("db = 9\n", ""))
+    with patch("nslsii.utils.redis.Redis") as make, pytest.raises(error) as caught:
+        open_redis_service(endstation="OPLS", service="apikey")
+    make.assert_not_called()
+    if error is KeyError:
+        message = str(caught.value)
+        assert str(managed_config) in message and "redis.opls.apikey" in message
+        assert ("apikey" if failure == "missing-service" else "db") in message
+    captured = capsys.readouterr()
+    assert "dummy-" not in captured.out + captured.err + caplog.text + str(caught.value)
+
+
+@pytest.mark.parametrize("kwargs", [{"redis_port": 6380}, {"redis_ssl": False}, {"redis_db": 0}])
+def test_managed_rejects_direct_options(kwargs):
+    with pytest.raises(TypeError):
+        open_redis_service(**kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [{"service": "apikey"}, {"endstation": "opls"}, {"endstation": ""}])
+def test_direct_rejects_managed_options(kwargs):
+    with pytest.raises(TypeError):
+        open_redis_client("localhost", **kwargs)
+
+
+def test_direct_connections_ignore_managed_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("BLUESKY_REDIS_CONFIG_PATH", str(tmp_path / "missing"))
+    monkeypatch.setenv("REDIS_HOST", "legacy")
+    monkeypatch.setenv("REDIS_PORT", "9001")
+    monkeypatch.setenv("REDIS_PASSWORD", "dummy-direct")
+    with patch("nslsii.utils.redis.Redis") as make:
+        open_redis_client("localhost", 6381, redis_db=3)
+        make.assert_called_with(host="localhost", port=6381, ssl=False, db=3, password=None)
+        open_redis_client("localhost", redis_ssl=True, redis_db=0)
+        make.assert_called_with(host="localhost", port=9001, ssl=True, db=0, password="dummy-direct")
+        monkeypatch.delenv("REDIS_PORT")
+        monkeypatch.setenv("REDIS_PASSWORD", "")
+        secret = tmp_path / "direct.secret"
+        secret.write_text("dummy-file\n")
+        monkeypatch.setenv("REDIS_SECRET_FILE", str(secret))
+        open_redis_client("localhost", redis_ssl=True)
+        make.assert_called_with(host="localhost", port=6380, ssl=True, db=0, password="dummy-file")
+        open_redis_client("localhost")
+        make.assert_called_with(host="localhost", port=6379, ssl=False, db=0, password=None)
 
 
 # ---------------------------------------------------------------------------
@@ -95,31 +172,41 @@ def test_configure_base_redis_prefix_from_env(
     assert mock_rjd.call_args[1]["prefix"] == expected_prefix
 
 
-@patch("nslsii.open_redis_client")
-def test_configure_base_requires_beamline_env_for_redis(mock_open_rc, monkeypatch):
-    """Without BEAMLINE_ACRONYM the metadata prefix is undefined; fail before connecting."""
+def test_configure_base_without_redis(tmp_path, monkeypatch):
     monkeypatch.delenv("BEAMLINE_ACRONYM", raising=False)
+    monkeypatch.setenv("BLUESKY_REDIS_CONFIG_PATH", str(tmp_path / "missing"))
+    user_ns = {}
+    nslsii.configure_base(user_ns, **_configure_base_minimal)
+    assert isinstance(user_ns["RE"].md, dict)
 
+
+@pytest.mark.parametrize("options", [{"redis_url": "localhost"}, {"use_redis": True}])
+def test_configure_base_requires_beamline_env_for_redis(tmp_path, monkeypatch, options):
+    monkeypatch.delenv("BEAMLINE_ACRONYM", raising=False)
+    monkeypatch.setenv("BLUESKY_REDIS_CONFIG_PATH", str(tmp_path / "missing"))
     with pytest.raises(ValueError, match="BEAMLINE_ACRONYM"):
-        nslsii.configure_base(
-            user_ns={}, redis_url="localhost", **_configure_base_minimal
-        )
-
-    mock_open_rc.assert_not_called()
+        nslsii.configure_base({}, **options, **_configure_base_minimal)
 
 
-@patch("nslsii.open_redis_client")
-def test_configure_base_passes_redis_db(mock_open_rc, monkeypatch):
-    """redis_db should be forwarded to open_redis_client."""
+@pytest.mark.parametrize("use_redis", [False, True])
+def test_configure_base_direct_endpoint(tmp_path, monkeypatch, use_redis):
     monkeypatch.setenv("BEAMLINE_ACRONYM", "smi")
-
-    with patch("redis_json_dict.RedisJSONDict", return_value={}):
+    monkeypatch.setenv("ENDSTATION_ACRONYM", "opls")
+    monkeypatch.setenv("BLUESKY_REDIS_CONFIG_PATH", str(tmp_path / "missing"))
+    monkeypatch.setenv("REDIS_PASSWORD", "dummy-direct")
+    with patch("nslsii.utils.redis.Redis") as make, patch("redis_json_dict.RedisJSONDict", return_value={}):
         nslsii.configure_base(
-            user_ns={}, redis_url="localhost", redis_db=5, **_configure_base_minimal
+            {}, redis_url="localhost", redis_port=6381, redis_ssl=True, redis_db=5,
+            use_redis=use_redis, **_configure_base_minimal,
         )
+    make.assert_called_once_with(host="localhost", port=6381, db=5, password="dummy-direct", ssl=True)
 
-    call_kwargs = mock_open_rc.call_args[1]
-    assert call_kwargs["redis_db"] == 5
+
+@pytest.mark.parametrize("direct_option", [{"redis_port": 6381}, {"redis_ssl": False}, {"redis_db": 0}])
+def test_managed_profile_rejects_direct_options(monkeypatch, direct_option):
+    monkeypatch.setenv("BEAMLINE_ACRONYM", "smi")
+    with pytest.raises(ValueError, match="require redis_url"):
+        nslsii.configure_base({}, use_redis=True, **direct_option, **_configure_base_minimal)
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +225,7 @@ def switch_mocks(monkeypatch):
         "username": "testuser",
     }
     with (
-        patch.object(_sync_mod, "open_redis_client") as mock_open_rc,
+        patch.object(_sync_mod, "open_redis_service") as mock_open_rc,
         patch.object(_sync_mod, "RedisJSONDict", return_value=md) as mock_rjd,
         patch.object(
             _sync_mod,
@@ -158,7 +245,7 @@ def switch_mocks(monkeypatch):
         patch.object(_sync_mod, "get_commissioning_proposals", return_value=[]),
         patch.object(_sync_mod, "get_current_cycle", return_value="2026-1"),
     ):
-        yield {"open_redis_client": mock_open_rc, "RedisJSONDict": mock_rjd}
+        yield {"open_redis_service": mock_open_rc, "RedisJSONDict": mock_rjd}
 
 
 @pytest.mark.parametrize(
@@ -180,13 +267,6 @@ def test_switch_proposal_redis_prefix(
     mock_rjd = switch_mocks["RedisJSONDict"]
     mock_rjd.assert_called_once()
     assert mock_rjd.call_args[1]["prefix"] == expected_prefix
-
-
-def test_switch_proposal_opens_default_redis_client(switch_mocks):
-    """Redis connection settings are no longer passed through switch_proposal."""
-    switch_proposal(123456, beamline="SMI", username="testuser")
-
-    switch_mocks["open_redis_client"].assert_called_once_with()
 
 
 @pytest.mark.parametrize("stored", [b"abcd1234", "abcd1234"])
@@ -613,7 +693,7 @@ def test_sync_experiment_scrubs_credentials_from_create_api_key_error(monkeypatc
     tiled_context.create_api_key.side_effect = _tiled_error(401)
 
     with (
-        patch.object(_sync_mod, "open_redis_client"),
+        patch.object(_sync_mod, "open_redis_service"),
         patch.object(
             _sync_mod, "create_tiled_context", return_value=(tiled_context, "user")
         ),
@@ -669,7 +749,7 @@ def unsync_mocks(monkeypatch):
         return real_revoke(*args, **kwargs)
 
     with (
-        patch.object(_sync_mod, "open_redis_client"),
+        patch.object(_sync_mod, "open_redis_service"),
         patch.object(_sync_mod, "RedisJSONDict", return_value=md),
         patch.object(_sync_mod, "get_api_key", return_value="abcdefgh-active-key"),
         patch.object(
@@ -694,6 +774,22 @@ def _assert_unsynced(md):
     assert md["data_sessions_authorized"] == []
     assert md["tiled_access_tags"] == []
     assert md["username"] == ""
+
+
+@pytest.mark.parametrize("error", [KeyError("apikey"), FileNotFoundError("apikey.secret")])
+def test_unsync_clears_metadata_when_apikey_service_cannot_open(unsync_mocks, capsys, error):
+    def open_service(*, service, endstation):
+        if service == "apikey":
+            raise error
+        return MagicMock()
+
+    with patch.object(_sync_mod, "open_redis_service", side_effect=open_service), pytest.raises(type(error)) as caught:
+        _sync_mod.unsync_experiment(beamline="smi", endstation="opls")
+
+    assert caught.value is error
+    _assert_unsynced(unsync_mocks["md"])
+    unsync_mocks["set_api_key"].assert_not_called()
+    assert "re-run 'sync-experiment --unsync'" in capsys.readouterr().out
 
 
 def test_unsync_experiment_clears_metadata_when_revocation_fails(unsync_mocks, capsys):
@@ -765,34 +861,97 @@ class _MetadataFailingOnActivation(dict):
 
 
 @pytest.fixture()
-def sync_mocks(monkeypatch):
-    """Patch sync_experiment's Tiled, nsls2api and Redis access; the real unsync runs."""
+def sync_services(monkeypatch):
+    """Replace Tiled and facility I/O, leaving experiment transitions intact."""
     monkeypatch.delenv("BEAMLINE_ACRONYM", raising=False)
     monkeypatch.delenv("ENDSTATION_ACRONYM", raising=False)
     tiled_context = MagicMock()
     tiled_context.create_api_key.return_value = {"secret": "newsecret-key"}
-    mocks = {"context": tiled_context, "md": _active_md()}
+
+    def login(api_key=None):
+        tiled_context.api_key = api_key
+        return tiled_context, "testuser" if api_key is None else None
+
     with (
-        patch.object(_sync_mod, "open_redis_client"),
+        patch.object(_sync_mod, "create_tiled_context", side_effect=login),
+        patch.object(_sync_mod, "proposals_can_be_authorized", return_value=True) as can_authorize,
+        patch.object(_sync_mod, "retrieve_proposals", return_value=(
+            {pid: {"proposal_id": pid} for pid in ("654321", "123456")},
+            {"654321": "2026-3", "123456": "2026-3"},
+        )),
+    ):
+        yield {"context": tiled_context, "can_authorize": can_authorize}
+
+
+@pytest.fixture()
+def sync_mocks(sync_services):
+    mocks = {**sync_services, "md": _active_md()}
+    with (
+        patch.object(_sync_mod, "open_redis_service"),
         patch.object(_sync_mod, "RedisJSONDict", side_effect=lambda **kw: mocks["md"]),
-        patch.object(
-            _sync_mod, "create_tiled_context", return_value=(tiled_context, "testuser")
-        ),
-        patch.object(
-            _sync_mod, "proposals_can_be_authorized", return_value=True
-        ) as mock_can_authorize,
-        patch.object(
-            _sync_mod,
-            "retrieve_proposals",
-            return_value=({"654321": {"proposal_id": "654321"}}, {"654321": "2026-3"}),
-        ),
-        # No stored key, so unsync has nothing to revoke.
         patch.object(_sync_mod, "get_api_key", return_value=None),
         patch.object(_sync_mod, "set_api_key") as mock_set_api_key,
     ):
-        mocks["can_authorize"] = mock_can_authorize
         mocks["set_api_key"] = mock_set_api_key
         yield mocks
+
+
+class _RedisDatabase(dict):
+    set = dict.__setitem__
+
+
+@pytest.mark.parametrize("station,metadata_db,key_db", [
+    ("OPLS", ("named", 6381, 4), ("named", 6382, 9)),
+    ("shared", ("primary", 6380, 0), ("primary", 6380, 14)),
+])
+def test_experiment_storage_routing(managed_config, sync_services, monkeypatch, capsys,
+                                    station, metadata_db, key_db):
+    stores = defaultdict(_RedisDatabase)
+    stores["primary", 6380, 0]["smi-md-"] = {"data_session": "pass-original"}
+    stores["primary", 6380, 14]["smi-tiled-apikey"] = "original-key"
+
+    def connect(*, host, port, db, ssl, password):
+        return stores[host, port, db]
+
+    def metadata(*, redis_client, prefix):
+        return redis_client.setdefault(prefix, {})
+
+    monkeypatch.setenv("ENDSTATION_ACRONYM", "conflict")
+    target = dict(beamline="SMI", endstation=station, verbose=True)
+    prefix = f"smi-{station.lower()}-md-"
+    key = f"smi-{station.lower()}-tiled-apikey"
+    with patch("nslsii.utils.redis.Redis", connect), patch.object(_sync_mod, "RedisJSONDict", metadata):
+        _sync_mod.sync_experiment([654321, 123456], **target)
+        md = stores[metadata_db][prefix]
+        assert md["data_session"] == "pass-654321"
+        assert stores[key_db][key] == "newsecret-key"
+
+        user_ns = {}
+        with monkeypatch.context() as profile_env, patch("redis_json_dict.RedisJSONDict", metadata):
+            profile_env.setenv("BEAMLINE_ACRONYM", "SMI")
+            profile_env.setenv("ENDSTATION_ACRONYM", station)
+            nslsii.configure_base(user_ns, use_redis=True, **_configure_base_minimal)
+        profile_md = user_ns["RE"].md
+        assert profile_md["data_session"] == "pass-654321"
+
+        switch_proposal(123456, username="testuser", **target)
+        assert profile_md["data_session"] == "pass-123456"
+        assert md["data_session"] == "pass-123456"
+        assert stores[key_db][key] == "newsecret-key"
+        sync_services["context"].revoke_api_key.assert_not_called()
+
+        _sync_mod.unsync_experiment(**target)
+        assert "data_session" not in profile_md
+        _assert_unsynced(md)
+        assert stores[key_db][key] == ""
+        sync_services["context"].revoke_api_key.assert_called_once_with("newsecre")
+
+    assert stores["primary", 6380, 0]["smi-md-"] == {"data_session": "pass-original"}
+    assert stores["primary", 6380, 14]["smi-tiled-apikey"] == "original-key"
+    output = capsys.readouterr()
+    assert f"Redis metadata prefix: {prefix}" in output.out
+    assert "dummy-" not in output.out + output.err
+    assert "newsecret-key" not in output.out + output.err
 
 
 def test_sync_experiment_activates_new_experiment(sync_mocks):

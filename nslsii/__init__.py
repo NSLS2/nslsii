@@ -11,7 +11,7 @@ from IPython import get_ipython
 
 from ._json_log import configure_bluesky_json_logging
 from ._tracing import configure_bluesky_tracing
-from .utils import get_beamline_env, git_info, md_redis_prefix, open_redis_client
+from .utils import get_beamline_env, git_info, md_redis_prefix, open_redis_client, open_redis_service
 
 try:
     from ._version import __version__
@@ -46,10 +46,11 @@ def configure_base(
     ipython_logging=True,
     publish_documents_with_kafka=False,
     tb_minimize=True,
-    redis_url=None,
-    redis_port=6379,
-    redis_ssl=False,
-    redis_db: int = 0,
+    use_redis: bool = False,
+    redis_url: str | None = None,
+    redis_port: int | None = None,
+    redis_ssl: bool | None = None,
+    redis_db: int | None = None,
     startup_dir=None,
 ):
     """
@@ -113,29 +114,26 @@ def configure_base(
         broker_name is a string. If a string is used, it will override the TLA for the auto-configured topic.
     tb_minimize : boolean, optional
         If IPython should print out 'minimal' tracebacks.
-    redis_url : str | None, optional
-        The Redis URL. If None, no Redis is used. Default is None.
-        Metadata is read under the key prefix that ``sync-experiment`` writes,
-        derived from the ``BEAMLINE_ACRONYM`` and ``ENDSTATION_ACRONYM``
-        environment variables (e.g. ``smi-md-``, ``smi-opls-md-``).
+    use_redis : bool, optional
+        Use the managed Redis metadata service for ``ENDSTATION_ACRONYM``.
+        Without a host or this opt-in, metadata stays in memory. Redis-backed
+        profiles require ``BEAMLINE_ACRONYM`` and use the same metadata prefix
+        as ``sync-experiment`` (e.g. ``smi-md-`` or ``smi-opls-md-``).
+    redis_url : str, optional
+        Connect directly to this host instead of using the managed service.
     redis_port : int, optional
-        The Redis port. 6379 by default.
+        Direct connections only. Defaults to ``REDIS_PORT`` if set, otherwise
+        6379 (plain) or 6380 (TLS).
     redis_ssl : bool, optional
-        Set to True to use SSL. False by default.
+        Direct connections only. Enable TLS; off by default.
     redis_db : int, optional
-        Set the database index for the Redis connection. Defaults to 0.
+        Direct connections only. Database index; defaults to 0.
     startup_dir : Path, optional
         None by default, path to the repository being used
     Returns
     -------
     names : list
         list of names added to the namespace
-
-    Examples
-    --------
-    Configure IPython for CHX.
-
-    >>>> configure_base(get_ipython().user_ns, 'chx');
     """
     from packaging.version import parse
 
@@ -147,14 +145,12 @@ def configure_base(
     if user_ns.get(SENTINEL):
         raise RuntimeError("configure_base should only be called once per process.")
     ns[SENTINEL] = True
-    # Set up a RunEngine and use metadata backed by files on disk.
     from bluesky import RunEngine
     from bluesky import __version__ as bluesky_version
 
-    if redis_url is None:
+    if not use_redis and redis_url is None:
         md = {}
     else:
-        from redis import Redis
         from redis_json_dict import RedisJSONDict
 
         beamline, endstation = get_beamline_env()
@@ -163,11 +159,12 @@ def configure_base(
                 "Redis-backed metadata requires the 'BEAMLINE_ACRONYM' environment "
                 "variable to be set to derive the metadata key prefix."
             )
-        redis_client = open_redis_client(
-            redis_ssl=redis_ssl,
-            redis_url=redis_url,
-            redis_db=redis_db,
-        )
+        if redis_url is None:
+            if redis_port is not None or redis_ssl is not None or redis_db is not None:
+                raise ValueError("redis_port, redis_ssl and redis_db require redis_url")
+            redis_client = open_redis_service(endstation=endstation)
+        else:
+            redis_client = open_redis_client(redis_url, redis_port, redis_ssl, redis_db=redis_db)
         md = RedisJSONDict(
             redis_client=redis_client, prefix=md_redis_prefix(beamline, endstation)
         )

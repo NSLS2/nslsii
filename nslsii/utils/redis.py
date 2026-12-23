@@ -1,47 +1,9 @@
 import os
+import tomllib
 from pathlib import Path
-import socket
-import subprocess
+from typing import Literal
 
 from redis import Redis
-
-redis_hosts = [
-    "xf02id1-six-redis1.nsls2.bnl.gov",
-    "xf03id1-hxn-redis1.nsls2.bnl.gov",
-    "xf04bm-maia-redis1.nsls2.bnl.gov",
-    "xf04bm-xfm-redis1.nsls2.bnl.gov",
-    "xf04id1-isr-redis1.nsls2.bnl.gov",
-    "xf05id2-srx-redis1.nsls2.bnl.gov",
-    "xf06bm-bmm-redis1.nsls2.bnl.gov",
-    "xf07bm-qas-redis1.nsls2.bnl.gov",
-    "xf07id1-haxpes-redis1.nsls2.bnl.gov",
-    "xf07id1-nexafs-redis1.nsls2.bnl.gov",
-    "xf07id1-rsoxs-redis1.nsls2.bnl.gov",
-    "xf07id1-ucal-redis1.nsls2.bnl.gov",
-    "xf08bm-tes-redis1.nsls2.bnl.gov",
-    "xf08id1-iss-redis1.nsls2.bnl.gov",
-    "xf09id1-cdi-redis1.nsls2.bnl.gov",
-    "xf10id1-ixs-redis1.nsls2.bnl.gov",
-    "xf11id1-chx-redis1.nsls2.bnl.gov",
-    "xf11bm-cms-redis1.nsls2.bnl.gov",
-    "xf12id1-opls-redis1.nsls2.bnl.gov",
-    "xf12id2-smi-redis1.nsls2.bnl.gov",
-    "xf16id1-lix-redis1.nsls2.bnl.gov",
-    "xf17bm-xfp-redis1.nsls2.bnl.gov",
-    "xf17id1-amx-redis1.nsls2.bnl.gov",
-    "xf17id2-fmx-redis1.nsls2.bnl.gov",
-    "xf18id1-fxi-redis1.nsls2.bnl.gov",
-    "xf19id2-nyx-redis1.nsls2.bnl.gov",
-    "xf21id1-arpes-redis1.nsls2.bnl.gov",
-    "xf21id1-xpeem-redis1.nsls2.bnl.gov",
-    "xf23id1-csx-redis1.nsls2.bnl.gov",
-    "xf23id2-ios-redis1.nsls2.bnl.gov",
-    "xf27id1-hex-redis1.nsls2.bnl.gov",
-    "xf28id1-pdf-redis1.nsls2.bnl.gov",
-    "xf28id2-xpd-redis1.nsls2.bnl.gov",
-    "xf28id2-xpdd-redis1.nsls2.bnl.gov",
-    "xf31id1-tst-redis1.nsls2.bnl.gov",
-]
 
 # Beamlines whose endstations share one Redis namespace.
 _beamline_aliases = {
@@ -75,60 +37,51 @@ def get_beamline_env() -> tuple[str | None, str | None]:
     return os.getenv("BEAMLINE_ACRONYM"), os.getenv("ENDSTATION_ACRONYM")
 
 
-def open_redis_client(
-    redis_url=None,
-    redis_port=None,
-    redis_ssl=False,
-    redis_location: str = "",
-    redis_db: int = 0,
+def open_redis_service(
+    service: Literal["metadata", "apikey"] = "metadata", *, endstation: str | None = None,
 ) -> Redis:
-    """
-    Helper function to get the redis client connection.
-    """
-    if os.getenv("REDIS_HOST"):
-        redis_url = os.getenv("REDIS_HOST")
-    if redis_url is None:
-        if redis_ssl:
-            client_loc_id = (
-                redis_location if redis_location else socket.gethostname().split("-")[0]
-            )
-            client_locations = [
-                location for location in redis_hosts if client_loc_id in location
-            ]
-            if len(client_locations) != 1:
-                raise RuntimeError(
-                    "Failed to derive redis server url, please specify using the "
-                    "redis_url argument."
-                )
-            else:
-                redis_url = client_locations[0]
-        else:
-            tla = os.getenv("BEAMLINE_ACRONYM").lower()
-            redis_url = f"info.{tla}.nsls2.bnl.gov"
+    """Open a managed service from BLUESKY_REDIS_CONFIG_PATH or /etc/bluesky/bluesky_redis_config.toml."""
+    path = Path(os.environ.get("BLUESKY_REDIS_CONFIG_PATH", "/etc/bluesky/bluesky_redis_config.toml"))
+    with path.open("rb") as stream:
+        config = tomllib.load(stream)
 
+    station = endstation or get_beamline_env()[1]
+    station = station.lower() if station else "default"
+    section = "redis"
+    try:
+        stations = config[section]
+        if station not in stations:
+            station = "default"
+        section = f"redis.{station}.{service}"
+        entry = stations[station][service]
+        redis_url = entry["host"]
+        redis_port = entry["port"]
+        redis_db = entry["db"]
+        redis_ssl = entry["ssl"]
+        password_file = Path(entry["password_file"])
+    except KeyError as exc:
+        raise KeyError(f"{path}: missing {exc.args[0]!r} in configuration for [{section}]") from None
+    password = password_file.read_text(encoding="utf-8").rstrip("\r\n")
+    return Redis(host=redis_url, port=redis_port, ssl=redis_ssl, db=redis_db, password=password)
+
+
+def open_redis_client(
+    redis_url: str,
+    redis_port: int | None = None,
+    redis_ssl: bool | None = None,
+    *,
+    redis_db: int | None = None,
+) -> Redis:
+    """Connect directly to a host without consulting the managed configuration."""
+    redis_ssl = False if redis_ssl is None else redis_ssl
+    redis_db = 0 if redis_db is None else redis_db
+    if redis_port is None:
+        redis_port = int(os.environ.get("REDIS_PORT", 6380 if redis_ssl else 6379))
+    password = None
     if redis_ssl:
-        redis_pw = os.getenv("REDIS_PASSWORD")
-        if not redis_pw:
-            redis_secret_file = os.getenv(
-                "REDIS_SECRET_FILE", "/etc/bluesky/redis.secret"
-            )
-            with open(redis_secret_file, "r", encoding="utf-8") as password_file:
-                redis_pw = password_file.read().strip()
-    else:
-        redis_pw = None
+        password = os.getenv("REDIS_PASSWORD")
+        if not password:
+            password_file = Path(os.environ.get("REDIS_SECRET_FILE", "/etc/bluesky/redis.secret"))
+            password = password_file.read_text(encoding="utf-8").strip()
 
-    redis_port = os.getenv("REDIS_PORT", redis_port)
-    if not redis_port:
-        if not redis_ssl:
-            redis_port = 6379
-        else:
-            redis_port = 6380
-
-    conn = Redis(
-        host=redis_url,
-        port=redis_port,
-        ssl=redis_ssl,
-        password=redis_pw,
-        db=redis_db,
-    )
-    return conn
+    return Redis(host=redis_url, port=redis_port, ssl=redis_ssl, db=redis_db, password=password)

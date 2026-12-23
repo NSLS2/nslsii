@@ -12,10 +12,11 @@ What's Changed
 **Breaking Changes**
 
 * RunEngine metadata in Redis is stored under a prefix derived from ``BEAMLINE_ACRONYM`` and ``ENDSTATION_ACRONYM`` (``<beamline>-md-`` or ``<beamline>-<endstation>-md-``, e.g. ``smi-opls-md-``), which ``sync-experiment`` writes and ``configure_base`` reads. ``configure_base`` no longer accepts ``redis_prefix`` and requires ``BEAMLINE_ACRONYM`` when using Redis metadata. See "Migrating existing metadata" below.
-* ``sync-experiment`` options: ``-p``/``--proposals`` takes one or more proposal IDs; ``-a``/``--activate`` selects the one to activate; ``-s`` is now ``--switch`` (previously ``--enable-ssl``); ``-d``/``--database`` and ``--enable-ssl`` are removed, as the Redis connection comes from the environment.
+* ``sync-experiment`` options: ``-p``/``--proposals`` takes one or more proposal IDs; ``-a``/``--activate`` selects the one to activate; ``-s`` is now ``--switch`` (previously ``--enable-ssl``); ``-d``/``--database`` and ``--enable-ssl`` are removed. Sync, switch and unsync read Redis services from ``/etc/bluesky/bluesky_redis_config.toml`` (override with ``BLUESKY_REDIS_CONFIG_PATH``). An unlisted endstation uses the default endpoint but keeps its own keys.
+* Profiles can opt into the same metadata service with ``configure_base(user_ns, use_redis=True)``. Passing ``redis_url`` selects a direct host instead. Use ``open_redis_service()`` for managed metadata; ``open_redis_client`` now requires a host; ``redis_location`` and hostname guessing are removed. Pass a host to specify a port, TLS or database directly.
 * ``nslsii.sync_experiment``: ``switch_redis_proposal`` is replaced by ``switch_proposal``, ``unsync_experiment`` is added, ``validate_proposal`` is removed, and ``sync_experiment`` takes ``proposal_ids`` and ``activate_id`` instead of one proposal and no longer takes ``redis_db`` or ``redis_ssl``.
 * Unsync removes ``data_session`` and ``cycle`` from the metadata, so path providers refuse to acquire until a proposal is activated again.
-* The Tiled API key is stored in Redis database 14 under ``<beamline>-tiled-apikey`` or ``<beamline>-<endstation>-tiled-apikey``, apart from the metadata.
+* The Tiled API key is stored under ``<beamline>-tiled-apikey`` or ``<beamline>-<endstation>-tiled-apikey`` in the configured ``apikey`` database. The deployment defaults are 0 for ``metadata`` and 14 for ``apikey``. An installed TOML specifying 15 still selects 15; the client does not migrate keys or reinterpret database numbers.
 * Requires ``tiled[minimal-client]>=0.2.21`` and ``httpx2`` instead of ``httpx``; no longer requires ``ldap3``. Beamline environments that pin an older ``tiled-client`` must raise the pin.
 
 **Migrating existing metadata**
@@ -25,11 +26,12 @@ Metadata written by earlier versions is under no prefix, or under ``<endstation>
 .. code-block:: python
 
     from redis_json_dict import RedisJSONDict
-    from nslsii.utils import md_redis_prefix, open_redis_client
+    from nslsii.utils import md_redis_prefix, open_redis_service
 
-    redis_client = open_redis_client()  # pass the same arguments as configure_base
+    endstation = "opls"
+    redis_client = open_redis_service(service="metadata", endstation=endstation)
     old = RedisJSONDict(redis_client=redis_client, prefix="")  # or "<endstation>-"
-    new = RedisJSONDict(redis_client=redis_client, prefix=md_redis_prefix("smi", "opls"))
+    new = RedisJSONDict(redis_client=redis_client, prefix=md_redis_prefix("smi", endstation))
     new.update(dict(old))
 
 Check ``dict(old)`` first: with no prefix it holds every key in the database. Then run ``sync-experiment`` to set the experiment keys (``data_session``, ``proposal``, ``cycle`` and so on).
