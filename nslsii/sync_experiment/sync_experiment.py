@@ -223,7 +223,6 @@ def unsync_experiment(
     if endstation:
         endstation = endstation.lower()
     normalized_beamline = normalize_beamline(beamline)
-    apikey_redis_client = open_redis_service(service="apikey", endstation=endstation)
 
     md = _open_metadata(beamline, endstation, verbose)
 
@@ -252,14 +251,14 @@ def unsync_experiment(
         }
     )
 
-    # Revoked after the metadata is cleared, so a Tiled outage can't leave
-    # acquisition enabled.
+    # Neither Redis configuration nor Tiled availability should gate deactivation.
     try:
+        apikey_redis_client = open_redis_service(service="apikey", endstation=endstation)
         revoke_active_api_key(apikey_redis_client, normalized_beamline, endstation)
     except Exception:
         message = (
             "Experiment unsynced, but the Tiled API key could not be revoked. "
-            "Re-run 'sync-experiment --unsync' when Tiled is available."
+            "Resolve the error and re-run 'sync-experiment --unsync' for the same endstation."
         )
         print(message)
         logger.warning(message)

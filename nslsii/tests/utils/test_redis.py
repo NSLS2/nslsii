@@ -776,6 +776,22 @@ def _assert_unsynced(md):
     assert md["username"] == ""
 
 
+@pytest.mark.parametrize("error", [KeyError("apikey"), FileNotFoundError("apikey.secret")])
+def test_unsync_clears_metadata_when_apikey_service_cannot_open(unsync_mocks, capsys, error):
+    def open_service(*, service, endstation):
+        if service == "apikey":
+            raise error
+        return MagicMock()
+
+    with patch.object(_sync_mod, "open_redis_service", side_effect=open_service), pytest.raises(type(error)) as caught:
+        _sync_mod.unsync_experiment(beamline="smi", endstation="opls")
+
+    assert caught.value is error
+    _assert_unsynced(unsync_mocks["md"])
+    unsync_mocks["set_api_key"].assert_not_called()
+    assert "re-run 'sync-experiment --unsync'" in capsys.readouterr().out
+
+
 def test_unsync_experiment_clears_metadata_when_revocation_fails(unsync_mocks, capsys):
     """A Tiled outage must not leave acquisition enabled."""
     error = httpx2.ConnectError("Tiled is unreachable")
